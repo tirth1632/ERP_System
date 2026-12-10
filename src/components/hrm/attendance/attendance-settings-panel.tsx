@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Clock, Sliders, Trash2, UserCheck, Users } from "lucide-react";
+import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatHHMM12h, formatINR } from "@/lib/utils";
 import { calculateShiftDurationHours } from "@/modules/hrm/services/shift-attendance.service";
 import { Badge } from "@/components/ui/badge";
@@ -160,6 +161,8 @@ export function AttendanceSettingsPanel() {
     loadSettings();
   }, [loadSettings]);
 
+  useHrmLiveRefresh(() => void loadSettings(), { ignoreSource: "attendance-settings" });
+
   async function saveAttendanceConfig(payload: Record<string, unknown>) {
     const res = await fetch("/api/hrm/attendance/settings", {
       method: "PATCH",
@@ -172,7 +175,8 @@ export function AttendanceSettingsPanel() {
       return;
     }
     toast.success("Attendance settings saved");
-    loadSettings();
+    await loadSettings();
+    emitHrmLiveUpdate("attendance-settings");
   }
 
   async function purgeExpiredSelfies() {
@@ -281,6 +285,7 @@ export function AttendanceSettingsPanel() {
         }
         toast.success("Overtime payment adjustment saved for employee");
         await loadSettings();
+        emitHrmLiveUpdate("attendance-settings");
       } finally {
         setSavingOtAdj(false);
       }
@@ -313,6 +318,7 @@ export function AttendanceSettingsPanel() {
         }`
       );
       await loadSettings();
+      emitHrmLiveUpdate("attendance-settings");
     } finally {
       setSavingOtAdj(false);
     }
@@ -338,6 +344,7 @@ export function AttendanceSettingsPanel() {
       if (res.ok) {
         toast.success("Reset overtime adjustment to company defaults");
         await loadSettings();
+        emitHrmLiveUpdate("attendance-settings");
       } else {
         toast.error("Failed to reset overtime adjustment");
       }

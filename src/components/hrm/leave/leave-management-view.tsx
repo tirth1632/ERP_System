@@ -18,6 +18,7 @@ import {
   Users,
   XCircle,
 } from "lucide-react";
+import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatDateIN, formatDateTimeIN } from "@/lib/utils";
 import { LEAVE_REJECTION_REASONS } from "@/modules/hrm/leave/rules";
 import { Badge } from "@/components/ui/badge";
@@ -141,6 +142,8 @@ export function LeaveManagementView({
     loadWorkspace();
   }, [loadWorkspace]);
 
+  useHrmLiveRefresh(() => void loadWorkspace(), { ignoreSource: "leave" });
+
   const filteredRequests = useMemo(() => {
     if (!workspace) return [];
     const q = empSearch.trim().toLowerCase();
@@ -194,6 +197,7 @@ export function LeaveManagementView({
       setDetailRow(null);
       setReviewComment("");
       await loadWorkspace();
+      emitHrmLiveUpdate("leave");
     } finally {
       setReviewing(false);
     }
@@ -225,6 +229,7 @@ export function LeaveManagementView({
       );
       setSelectedIds(new Set());
       await loadWorkspace();
+      emitHrmLiveUpdate("leave");
     } finally {
       setReviewing(false);
     }
@@ -253,6 +258,7 @@ export function LeaveManagementView({
       );
       setDetailRow(null);
       await loadWorkspace();
+      emitHrmLiveUpdate("leave");
     } finally {
       setReviewing(false);
     }

@@ -35,6 +35,8 @@ yarn-error.log*
 !.env
 !.env.example
 prisma_dev.log
+__pycache__/
+*.pyc
 
 # vercel
 .vercel

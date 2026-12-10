@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { EmployeeStatus, EmploymentType } from "@prisma/client";
+import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatDateIN } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -94,6 +95,9 @@ export function EmployeesDirectory({
     const t = setTimeout(fetchEmployees, 180);
     return () => clearTimeout(t);
   }, [fetchEmployees]);
+
+  useHrmLiveRefresh(() => void fetchEmployees(), { ignoreSource: "employees" });
+  void emitHrmLiveUpdate;
 
   function handleQuickAction(action: "attendance" | "leave", emp: EmployeeRowItem) {
     toast.info(`Opening ${action === "attendance" ? "Attendance" : "Leave"} for ${emp.fullName}`);

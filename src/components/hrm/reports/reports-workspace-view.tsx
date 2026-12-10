@@ -21,6 +21,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatINR } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -111,6 +112,8 @@ export function ReportsWorkspaceView({
   useEffect(() => {
     void loadReports();
   }, [loadReports]);
+
+  useHrmLiveRefresh(() => void loadReports(), { ignoreSource: "reports" });
 
   async function handleSaveView() {
     if (!saveViewName.trim()) return;

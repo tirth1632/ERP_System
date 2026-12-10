@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { Check, CheckCircle2, Clock, RefreshCw, Search, Settings2, Timer, X } from "lucide-react";
+import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatDateIN, formatHHMM12h, formatTimeIN } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -84,6 +85,8 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
     void loadOvertime();
   }, [loadOvertime]);
 
+  useHrmLiveRefresh(() => void loadOvertime(), { ignoreSource: "overtime" });
+
   async function decideOvertime(
     attendanceRecordId: string,
     decision: "APPROVE" | "REJECT"
@@ -106,6 +109,7 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
           : "Overtime request rejected"
       );
       await loadOvertime();
+      emitHrmLiveUpdate("overtime");
     } finally {
       setBusyId(null);
     }

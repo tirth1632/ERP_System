@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import {
   CalendarClock,
   CheckCircle2,
@@ -85,9 +86,33 @@ export function HrmWorkspace({
   actorHrmRole: HrmRole;
   isSuperAdmin: boolean;
 }) {
+  const [summary, setSummary] = useState<HrmSummaryData>(initialSummary);
   const [activeTab, setActiveTab] = useState("employees");
   const [preselectedVisitId, setPreselectedVisitId] = useState<string | undefined>(undefined);
   const [navTarget, setNavTarget] = useState<(HrmNavigationTarget & { seq: number }) | null>(null);
+
+  useEffect(() => {
+    setSummary(initialSummary);
+  }, [initialSummary]);
+
+  const refreshSummary = useCallback(async () => {
+    try {
+      const res = await fetch("/api/hrm/summary", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.summary) setSummary(data.summary);
+      }
+    } catch {
+      // Ignore transient network errors during background KPI sync
+    }
+  }, []);
+
+  useHrmLiveRefresh(refreshSummary);
+
+  useEffect(() => {
+    void refreshSummary();
+    emitHrmLiveUpdate("tab-change");
+  }, [activeTab, refreshSummary]);
 
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
@@ -118,23 +143,23 @@ export function HrmWorkspace({
   const kpis = [
     {
       label: "Total Employees",
-      value: String(initialSummary.totalEmployees),
-      sub: `${initialSummary.activeEmployees} Active`,
+      value: String(summary.totalEmployees),
+      sub: `${summary.activeEmployees} Active`,
       icon: Users,
       tone: "text-slate-900",
       badge: "bg-slate-100 text-slate-700",
     },
     {
       label: "Present Today",
-      value: String(initialSummary.presentToday),
-      sub: `${initialSummary.lateToday} Late • ${initialSummary.fieldVisitsToday} Field Visits`,
+      value: String(summary.presentToday),
+      sub: `${summary.lateToday} Late • ${summary.fieldVisitsToday} Field Visits`,
       icon: CheckCircle2,
       tone: "text-emerald-700",
       badge: "bg-emerald-50 text-emerald-700",
     },
     {
       label: "On Leave Today",
-      value: String(initialSummary.onLeaveToday),
+      value: String(summary.onLeaveToday),
       sub: "Approved leave today",
       icon: CalendarClock,
       tone: "text-amber-700",
@@ -142,8 +167,8 @@ export function HrmWorkspace({
     },
     {
       label: "Pending Approvals",
-      value: String(initialSummary.pendingApprovals),
-      sub: `${initialSummary.pendingBreakdown.leaves} Leave • ${initialSummary.pendingBreakdown.expenses} Expense`,
+      value: String(summary.pendingApprovals),
+      sub: `${summary.pendingBreakdown.leaves} Leave • ${summary.pendingBreakdown.expenses} Expense`,
       icon: ClipboardCheck,
       tone: "text-blue-700",
       badge: "bg-blue-50 text-blue-700",
@@ -151,15 +176,15 @@ export function HrmWorkspace({
     {
       label: "Payroll Status",
       value:
-        initialSummary.payrollStatus.status === "NOT_RUN"
+        summary.payrollStatus.status === "NOT_RUN"
           ? "Pending Run"
-          : initialSummary.payrollStatus.status,
+          : summary.payrollStatus.status,
       sub:
-        initialSummary.payrollStatus.lastRunMonth && initialSummary.payrollStatus.status === "NOT_RUN"
-          ? `Last (${MONTH_NAMES[initialSummary.payrollStatus.lastRunMonth]}): ${formatINR(
-              initialSummary.payrollStatus.totalNetPay
+        summary.payrollStatus.lastRunMonth && summary.payrollStatus.status === "NOT_RUN"
+          ? `Last (${MONTH_NAMES[summary.payrollStatus.lastRunMonth]}): ${formatINR(
+              summary.payrollStatus.totalNetPay
             )}`
-          : `${MONTH_NAMES[initialSummary.payrollStatus.month]} ${initialSummary.payrollStatus.year}`,
+          : `${MONTH_NAMES[summary.payrollStatus.month]} ${summary.payrollStatus.year}`,
       icon: Wallet,
       tone: "text-slate-900",
       badge: "bg-amber-50 text-amber-800",

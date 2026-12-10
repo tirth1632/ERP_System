@@ -6,7 +6,11 @@ Reuses get_face_app, extract_embeddings, and match_embedding without altering co
 import base64
 import json
 import os
+import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -293,10 +297,48 @@ class FaceServiceHandler(BaseHTTPRequestHandler):
             self._send(500, {"error": str(exc)})
 
 
+def _start_hot_reloader(server: ThreadingHTTPServer, watch_paths: list[Path]) -> None:
+    """Watch local Python source files in dev and cleanly re-exec when modified."""
+    mtimes: dict[Path, float] = {}
+    for p in watch_paths:
+        try:
+            mtimes[p] = p.stat().st_mtime
+        except OSError:
+            pass
+
+    def _watch():
+        while True:
+            time.sleep(1.0)
+            for p in watch_paths:
+                try:
+                    current = p.stat().st_mtime
+                except OSError:
+                    continue
+                if p in mtimes and current != mtimes[p]:
+                    print(f"[FaceService] Detected change in {p.name}, hot-reloading...")
+                    try:
+                        server.shutdown()
+                        server.server_close()
+                    except Exception:
+                        pass
+                    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+    t = threading.Thread(target=_watch, daemon=True)
+    t.start()
+
+
 if __name__ == "__main__":
     # Warm up buffalo_l on startup so attendance verification is fast
     get_face_app()
     host = os.environ.get("FACE_SERVICE_HOST", "127.0.0.1")
     port = int(os.environ.get("FACE_SERVICE_PORT", "8765"))
-    print(f"Joyous FaceService (InsightFace buffalo_l) listening on http://{host}:{port}")
-    ThreadingHTTPServer((host, port), FaceServiceHandler).serve_forever()
+    auto_reload = os.environ.get("FACE_AUTO_RELOAD", "true").lower() != "false"
+    server = ThreadingHTTPServer((host, port), FaceServiceHandler)
+    if auto_reload:
+        here = Path(__file__).resolve().parent
+        _start_hot_reloader(server, [here / "service.py", here / "common.py"])
+    print(
+        f"Joyous FaceService (InsightFace buffalo_l) listening on http://{host}:{port} "
+        f"(hot_reload={'on' if auto_reload else 'off'})"
+    )
+    server.serve_forever()

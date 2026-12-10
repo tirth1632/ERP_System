@@ -17,6 +17,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
+import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatDateIN, formatINR } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -143,7 +144,9 @@ export function PayrollWorkspaceView({
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/hrm/payroll?month=${month}&year=${year}`);
+      const res = await fetch(`/api/hrm/payroll?month=${month}&year=${year}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
       if (!res.ok) {
         toast.error(data.error || "Failed to load payroll workspace");
@@ -178,6 +181,8 @@ export function PayrollWorkspaceView({
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  useHrmLiveRefresh(() => void loadWorkspace(), { ignoreSource: "payroll" });
 
   async function runPayrollCalculation(options?: {
     runType?: "REGULAR" | "BONUS" | "ARREARS" | "OFF_CYCLE" | "FNF";
@@ -219,6 +224,7 @@ export function PayrollWorkspaceView({
         setStep(3);
       }
       await loadWorkspace();
+      emitHrmLiveUpdate("payroll");
     } finally {
       setBusy(false);
     }
@@ -251,6 +257,7 @@ export function PayrollWorkspaceView({
         setStep(3);
       }
       await loadWorkspace();
+      emitHrmLiveUpdate("payroll");
     } finally {
       setBusy(false);
     }
@@ -280,6 +287,7 @@ export function PayrollWorkspaceView({
       }
       toast.success("Payroll updated & totals recalculated");
       await loadWorkspace();
+      emitHrmLiveUpdate("payroll");
       return true;
     } finally {
       setBusy(false);
@@ -509,13 +517,19 @@ export function PayrollWorkspaceView({
         <StandardRulesView
           workspace={workspace}
           onClose={() => setTopView("monthly")}
-          onReload={loadWorkspace}
+          onReload={async () => {
+            await loadWorkspace();
+            emitHrmLiveUpdate("payroll");
+          }}
         />
       ) : topView === "salary" ? (
         <SalaryManagementView
           workspace={workspace}
           minBasicPercent={minBasicPercent}
-          onReload={loadWorkspace}
+          onReload={async () => {
+            await loadWorkspace();
+            emitHrmLiveUpdate("payroll");
+          }}
         />
       ) : topView === "monthly" ? (
         <div className="space-y-4">

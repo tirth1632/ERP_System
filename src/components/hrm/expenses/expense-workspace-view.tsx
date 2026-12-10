@@ -19,6 +19,7 @@ import {
   Receipt,
   Save,
 } from "lucide-react";
+import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatINR } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -86,7 +87,7 @@ export function ExpensesWorkspaceView({
       const qs = new URLSearchParams();
       if (statusFilter !== "ALL") qs.set("statusFilter", statusFilter);
       if (departmentId !== "ALL") qs.set("departmentId", departmentId);
-      const res = await fetch(`/api/hrm/expenses?${qs.toString()}`);
+      const res = await fetch(`/api/hrm/expenses?${qs.toString()}`, { cache: "no-store" });
       const json = (await res.json()) as ExpenseWorkspacePayload & { error?: string };
       if (!res.ok) throw new Error(json.error || "Failed loading expenses");
       setData(json);
@@ -107,6 +108,8 @@ export function ExpensesWorkspaceView({
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  useHrmLiveRefresh(() => void loadWorkspace(), { ignoreSource: "expenses" });
 
   const savePolicy = async () => {
     setSavingPolicy(true);
@@ -129,6 +132,7 @@ export function ExpensesWorkspaceView({
       toast.success("Expense policies updated & version history logged.");
       setChangeReason("");
       void loadWorkspace();
+      emitHrmLiveUpdate("expenses");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Error");
     } finally {
