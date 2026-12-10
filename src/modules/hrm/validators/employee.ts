@@ -1,0 +1,117 @@
+import {
+  DocumentCategory,
+  EmployeeGroup,
+  EmployeeStatus,
+  EmploymentEventType,
+  EmploymentType,
+  HrmRole,
+} from "@prisma/client";
+import { z } from "zod";
+
+export const createEmployeeSchema = z.object({
+  // Step 1: Personal
+  firstName: z.string().min(1, "First name is required").max(80),
+  lastName: z.string().min(1, "Last name is required").max(80),
+  email: z.string().email("Valid work email is required"),
+  personalEmail: z.string().email().optional().or(z.literal("")).nullable(),
+  phone: z.string().min(8, "Valid phone number required").max(20),
+  dateOfBirth: z.string().optional().nullable(),
+  gender: z.string().max(30).optional().nullable(),
+  maritalStatus: z.string().max(30).optional().nullable(),
+  bloodGroup: z.string().max(10).optional().nullable(),
+  currentAddress: z.string().max(500).optional().nullable(),
+  permanentAddress: z.string().max(500).optional().nullable(),
+  emergencyContactName: z.string().max(100).optional().nullable(),
+  emergencyContactRelation: z.string().max(60).optional().nullable(),
+  emergencyContactPhone: z.string().max(20).optional().nullable(),
+
+  // Step 2: Job & Location
+  empCode: z.string().max(30).optional(),
+  userId: z.string().optional().nullable(),
+  departmentId: z.string().min(1, "Department is required"),
+  designation: z.string().min(2, "Designation is required").max(100),
+  grade: z.string().max(30).optional().nullable(),
+  empGroup: z.nativeEnum(EmployeeGroup).default(EmployeeGroup.OFFICE),
+  reportingManagerId: z.string().optional().nullable(),
+  employmentType: z.nativeEnum(EmploymentType).default(EmploymentType.PERMANENT),
+  workLocationId: z.string().min(1, "Work location is required"),
+  shiftId: z.string().min(1, "Shift is required"),
+  status: z.nativeEnum(EmployeeStatus).default(EmployeeStatus.ACTIVE),
+  hrmRole: z.nativeEnum(HrmRole).default(HrmRole.EMPLOYEE),
+  selfieRequiredOverride: z.boolean().optional().nullable(),
+  joiningDate: z.string().min(1, "Joining date is required"),
+  probationEndDate: z.string().optional().nullable(),
+
+  // Step 3: Bank & Compensation
+  bankName: z.string().max(100).optional().nullable(),
+  bankAccountNumber: z.string().max(40).optional().nullable(),
+  bankIfsc: z.string().max(20).optional().nullable(),
+  bankBranch: z.string().max(100).optional().nullable(),
+  basicSalary: z.coerce.number().min(0).default(15000),
+  hra: z.coerce.number().min(0).default(0),
+  conveyanceAllowance: z.coerce.number().min(0).default(0),
+  medicalAllowance: z.coerce.number().min(0).default(0),
+  specialAllowance: z.coerce.number().min(0).default(0),
+  pfApplicable: z.boolean().default(true),
+  esiApplicable: z.boolean().default(false),
+  ptApplicable: z.boolean().default(true),
+
+  // Step 4: Statutory IDs & DPDP Consent
+  aadhaarNumber: z.string().max(20).optional().nullable(),
+  panNumber: z.string().max(20).optional().nullable(),
+  uanNumber: z.string().max(30).optional().nullable(),
+  esicNumber: z.string().max(30).optional().nullable(),
+  dpdpConsentGiven: z.boolean().default(false),
+});
+
+export const updateEmployeeSchema = z.object({
+  firstName: z.string().min(1).max(80).optional(),
+  lastName: z.string().min(1).max(80).optional(),
+  personalEmail: z.string().email().optional().or(z.literal("")).nullable(),
+  phone: z.string().min(8).max(20).optional(),
+  dateOfBirth: z.string().optional().nullable(),
+  gender: z.string().max(30).optional().nullable(),
+  maritalStatus: z.string().max(30).optional().nullable(),
+  bloodGroup: z.string().max(10).optional().nullable(),
+  currentAddress: z.string().max(500).optional().nullable(),
+  permanentAddress: z.string().max(500).optional().nullable(),
+  emergencyContactName: z.string().max(100).optional().nullable(),
+  emergencyContactRelation: z.string().max(60).optional().nullable(),
+  emergencyContactPhone: z.string().max(20).optional().nullable(),
+  aadhaarNumber: z.string().max(20).optional().nullable(),
+  panNumber: z.string().max(20).optional().nullable(),
+  uanNumber: z.string().max(30).optional().nullable(),
+  esicNumber: z.string().max(30).optional().nullable(),
+  bankName: z.string().max(100).optional().nullable(),
+  bankAccountNumber: z.string().max(40).optional().nullable(),
+  bankIfsc: z.string().max(20).optional().nullable(),
+  bankBranch: z.string().max(100).optional().nullable(),
+  departmentId: z.string().optional().nullable(),
+  designation: z.string().min(2).max(100).optional(),
+  grade: z.string().max(30).optional().nullable(),
+  empGroup: z.nativeEnum(EmployeeGroup).optional(),
+  reportingManagerId: z.string().optional().nullable(),
+  employmentType: z.nativeEnum(EmploymentType).optional(),
+  workLocationId: z.string().optional().nullable(),
+  shiftId: z.string().optional().nullable(),
+  status: z.nativeEnum(EmployeeStatus).optional(),
+  hrmRole: z.nativeEnum(HrmRole).optional(),
+  selfieRequiredOverride: z.boolean().optional().nullable(),
+  joiningDate: z.string().optional(),
+  probationEndDate: z.string().optional().nullable(),
+  userId: z.string().optional().nullable(),
+  dpdpConsentGiven: z.boolean().optional(),
+});
+
+export const createHistorySchema = z.object({
+  eventType: z.nativeEnum(EmploymentEventType),
+  effectiveDate: z.string().min(1),
+  fromValue: z.string().max(150).optional().nullable(),
+  toValue: z.string().max(150).optional().nullable(),
+  remarks: z.string().max(1000).optional().nullable(),
+});
+
+export const uploadDocMetaSchema = z.object({
+  category: z.nativeEnum(DocumentCategory),
+  title: z.string().min(1).max(150),
+});

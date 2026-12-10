@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: joyous-crm-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-joyous}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-joyous_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-joyous_crm}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-joyous} -d ${POSTGRES_DB:-joyous_crm}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  crm:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: joyous-crm-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-joyous}:${POSTGRES_PASSWORD:-joyous_secret}@postgres:5432/${POSTGRES_DB:-joyous_crm}?schema=public
+      AUTH_SECRET: ${AUTH_SECRET:-joyous-dev-secret-change-in-production-32chars}
+      AUTH_URL: ${AUTH_URL:-http://localhost:3000}
+      AUTH_TRUST_HOST: "true"
+      PUBLIC_LEADS_API_KEY: ${PUBLIC_LEADS_API_KEY:-joyous-public-leads-dev-key}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://joyousindustries.in,http://localhost:3000}
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      - uploads_data:/app/uploads
+
+volumes:
+  postgres_data:
+  uploads_data:

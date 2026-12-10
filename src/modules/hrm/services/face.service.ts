@@ -1,0 +1,630 @@
+import { ApprovalStatus, FaceEnrollmentStatus, HrmRole } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/audit";
+import { decryptEmbedding, encryptEmbedding } from "@/lib/crypto";
+import { getStorageProvider } from "@/lib/storage";
+
+export const DEFAULT_DPDP_POLICY_VERSION = "DPDP-2026-v1";
+export const DEFAULT_DPDP_POLICY_TEXT =
+  "Joyous Industries collects encrypted facial recognition templates (numeric embeddings, not raw photos) solely for 1:1 attendance verification and field-visit confirmation, and captures GPS location strictly at punch-in, punch-out, and logged field visits (never continuous background tracking). Templates are retained during active employment and automatically deleted upon exit or consent withdrawal. Attendance selfies are purged after the configured retention period (default 90 days). You may withdraw consent at any time from My Attendance and fall back to manual regularization.";
+
+export interface FrameAnalysisResult {
+  faceCount: number;
+  highConfFaceCount?: number;
+  faceAreaRatio?: number;
+  qualityOk: boolean;
+  feedback: string[];
+  detScore: number;
+  blurScore: number;
+  brightness: number;
+  pose: { yaw: number; pitch: number; roll: number };
+  embedding?: number[] | null;
+}
+
+export interface LivenessResult {
+  passed: boolean;
+  reason: string;
+  yawDelta?: number;
+  pitchDelta?: number;
+  earDelta?: number;
+  motionScore?: number;
+}
+
+export interface EnrollResult {
+  enrolled: boolean;
+  sampleCount: number;
+  duplicateEmployeeId?: string;
+  duplicateScore?: number;
+  error?: string;
+}
+
+export interface VerifyResult {
+  matched: boolean;
+  score: number;
+  livenessPassed: boolean;
+  livenessReason: string;
+  faceCount: number;
+  highConfFaceCount?: number;
+  faceAreaRatio?: number;
+  detScore?: number;
+  blurScore?: number;
+  brightness?: number;
+  feedback: string[];
+  embedding?: number[] | null;
+}
+
+export interface FaceService {
+  analyzeFrame(imageBase64: string): Promise<FrameAnalysisResult>;
+  detectLiveness(framesBase64: string[]): Promise<LivenessResult>;
+  enroll(params: {
+    employeeId: string;
+    actorUserId: string;
+    samples: Array<{ label: string; imageBase64: string }>;
+    livenessFrames: string[];
+    consentAccepted: boolean;
+    deviceId?: string;
+    uaHash?: string;
+    deviceLabel?: string;
+    request?: Request;
+  }): Promise<EnrollResult>;
+  verify(params: {
+    employeeId: string;
+    imageBase64: string;
+    livenessFrames?: string[];
+    threshold?: number;
+  }): Promise<VerifyResult>;
+}
+
+const FACE_SERVICE_URL = process.env.FACE_SERVICE_URL || "http://127.0.0.1:8765";
+
+async function postFaceWorker<T>(endpoint: string, body: unknown): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${FACE_SERVICE_URL}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || `Face service error (${res.status})`);
+    }
+    return data as T;
+  } catch (err) {
+    if ((err as Error).name === "AbortError") {
+      throw new Error("Face recognition service timed out");
+    }
+    if ((err as Error).message.includes("fetch failed")) {
+      throw new Error(
+        "Face recognition service (face/service.py) is offline. Start it on port 8765."
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getOrCreateAttendanceSettings() {
+  let settings = await prisma.attendanceSettings.findUnique({
+    where: { id: "default" },
+  });
+  if (!settings) {
+    settings = await prisma.attendanceSettings.create({
+      data: {
+        id: "default",
+        faceMatchThreshold: 0.45,
+        maxFaceRetries: 3,
+        selfieRetentionDays: 90,
+        maxGpsAccuracyMeters: 150,
+        maxTravelSpeedKmh: 120,
+        dpdpPolicyVersion: DEFAULT_DPDP_POLICY_VERSION,
+        dpdpPolicyText: DEFAULT_DPDP_POLICY_TEXT,
+      },
+    });
+  }
+  return settings;
+}
+
+class InsightFaceService implements FaceService {
+  async analyzeFrame(imageBase64: string): Promise<FrameAnalysisResult> {
+    return postFaceWorker<FrameAnalysisResult>("/analyze", { image: imageBase64 });
+  }
+
+  async detectLiveness(framesBase64: string[]): Promise<LivenessResult> {
+    return postFaceWorker<LivenessResult>("/liveness", { frames: framesBase64 });
+  }
+
+  async enroll(params: {
+    employeeId: string;
+    actorUserId: string;
+    samples: Array<{ label: string; imageBase64: string }>;
+    livenessFrames: string[];
+    consentAccepted: boolean;
+    deviceId?: string;
+    uaHash?: string;
+    deviceLabel?: string;
+    request?: Request;
+  }): Promise<EnrollResult> {
+    if (!params.consentAccepted) {
+      return { enrolled: false, sampleCount: 0, error: "Explicit DPDP consent is required." };
+    }
+    if (params.samples.length < 3 || params.samples.length > 5) {
+      return {
+        enrolled: false,
+        sampleCount: 0,
+        error: "Please capture between 3 and 5 face samples.",
+      };
+    }
+
+    const employee = await prisma.employee.findFirst({
+      where: { id: params.employeeId, deletedAt: null },
+      select: { id: true, fullName: true, empCode: true, faceStatus: true },
+    });
+    if (!employee) {
+      return { enrolled: false, sampleCount: 0, error: "Employee not found." };
+    }
+    if (employee.faceStatus === FaceEnrollmentStatus.ENROLLED) {
+      return {
+        enrolled: false,
+        sampleCount: 0,
+        error:
+          "Face is already enrolled. Submit a re-enrollment request to HR instead of overwriting.",
+      };
+    }
+
+    const settings = await getOrCreateAttendanceSettings();
+
+    // 1. Liveness verification
+    const liveness = await this.detectLiveness(params.livenessFrames);
+    if (!liveness.passed) {
+      return {
+        enrolled: false,
+        sampleCount: 0,
+        error: liveness.reason || "Liveness check failed.",
+      };
+    }
+
+    // 2. Extract embeddings from each sample using face/common.py
+    const analyzedSamples: Array<{
+      label: string;
+      embedding: number[];
+      detScore: number;
+      imageBase64: string;
+    }> = [];
+
+    for (const sample of params.samples) {
+      const analysis = await this.analyzeFrame(sample.imageBase64);
+      if (analysis.faceCount !== 1 || !analysis.embedding) {
+        return {
+          enrolled: false,
+          sampleCount: 0,
+          error: `${sample.label}: ${analysis.feedback.join(" ")}`,
+        };
+      }
+      analyzedSamples.push({
+        label: sample.label,
+        embedding: analysis.embedding,
+        detScore: analysis.detScore,
+        imageBase64: sample.imageBase64,
+      });
+    }
+
+    // 3. Duplicate / proxy detection against OTHER enrolled employees
+    const otherTemplates = await prisma.faceTemplate.findMany({
+      where: { employeeId: { not: employee.id } },
+      select: { employeeId: true, encryptedEmbedding: true, iv: true, authTag: true },
+    });
+
+    if (otherTemplates.length > 0) {
+      const galleryMap = new Map<string, number[][]>();
+      for (const tpl of otherTemplates) {
+        const vec = decryptEmbedding(tpl.encryptedEmbedding, tpl.iv, tpl.authTag);
+        const list = galleryMap.get(tpl.employeeId) ?? [];
+        list.push(vec);
+        galleryMap.set(tpl.employeeId, list);
+      }
+      const gallery = Array.from(galleryMap.entries()).map(([employeeId, embeddings]) => ({
+        employeeId,
+        embeddings,
+      }));
+
+      const dupCheck = await postFaceWorker<{
+        matchedEmployeeId: string | null;
+        score: number;
+      }>("/match-gallery", {
+        queryEmbedding: analyzedSamples[0].embedding,
+        gallery,
+        threshold: settings.faceMatchThreshold,
+      });
+
+      if (dupCheck.matchedEmployeeId) {
+        // Alert HR Admins & log FACE_MATCHES_OTHER_EMPLOYEE flag
+        const hrUsers = await prisma.employee.findMany({
+          where: { hrmRole: HrmRole.HR_ADMIN, userId: { not: null }, deletedAt: null },
+          select: { userId: true },
+        });
+        const matchedEmp = await prisma.employee.findUnique({
+          where: { id: dupCheck.matchedEmployeeId },
+          select: { fullName: true, empCode: true },
+        });
+
+        await Promise.all([
+          prisma.attendanceFlag.create({
+            data: {
+              employeeId: employee.id,
+              code: "FACE_MATCHES_OTHER_EMPLOYEE",
+              group: "FACE",
+              severity: "HIGH",
+              status: "OPEN",
+              evidence: {
+                summary: `Enrollment face matched ${matchedEmp?.fullName ?? dupCheck.matchedEmployeeId} (${dupCheck.score.toFixed(2)})`,
+                measured: {
+                  matchedEmployeeId: dupCheck.matchedEmployeeId,
+                  otherScore: Number(dupCheck.score.toFixed(4)),
+                  ownScore: 0,
+                  context: "ENROLLMENT",
+                },
+                thresholds: { threshold: settings.faceMatchThreshold },
+              },
+            },
+          }),
+          ...hrUsers
+            .filter((h) => h.userId)
+            .map((h) =>
+              prisma.notification.create({
+                data: {
+                  userId: h.userId!,
+                  title: "Duplicate Face Enrollment Blocked",
+                  message: `${employee.fullName} (${employee.empCode}) attempted to enroll a face matching ${matchedEmp?.fullName ?? dupCheck.matchedEmployeeId} (score ${dupCheck.score.toFixed(2)}).`,
+                  type: "BIOMETRIC_ALERT",
+                  link: `/hrm/employees/${employee.id}`,
+                },
+              })
+            ),
+          logAudit({
+            actorId: params.actorUserId,
+            action: "CREATE",
+            entityType: "FaceDuplicateAlert",
+            entityId: employee.id,
+            after: {
+              matchedEmployeeId: dupCheck.matchedEmployeeId,
+              score: dupCheck.score,
+            },
+            request: params.request,
+          }),
+        ]);
+
+        return {
+          enrolled: false,
+          sampleCount: 0,
+          duplicateEmployeeId: dupCheck.matchedEmployeeId,
+          duplicateScore: dupCheck.score,
+          error:
+            "This face matches another existing employee. Enrollment was rejected and HR has been notified.",
+        };
+      }
+    }
+
+    // 4. Save one reference photo for HR visual review (optional)
+    const frontSample = analyzedSamples[0];
+    const base64Body = frontSample.imageBase64.includes(",")
+      ? frontSample.imageBase64.split(",", 2)[1]
+      : frontSample.imageBase64;
+    const storedRef = await getStorageProvider().save(
+      `hrm/employees/${employee.id}/biometric-ref`,
+      `ref-${Date.now()}.jpg`,
+      Buffer.from(base64Body, "base64")
+    );
+
+    // 5. Encrypt embeddings at rest and store in PostgreSQL
+    await prisma.$transaction(async (tx) => {
+      await tx.faceTemplate.deleteMany({ where: { employeeId: employee.id } });
+      await tx.faceTemplate.createMany({
+        data: analyzedSamples.map((s) => {
+          const enc = encryptEmbedding(s.embedding);
+          return {
+            employeeId: employee.id,
+            encryptedEmbedding: enc.encryptedEmbedding,
+            iv: enc.iv,
+            authTag: enc.authTag,
+            sampleLabel: s.label,
+            qualityScore: s.detScore,
+          };
+        }),
+      });
+
+      await tx.employee.update({
+        where: { id: employee.id },
+        data: {
+          faceStatus: FaceEnrollmentStatus.ENROLLED,
+          faceEnrolledAt: new Date(),
+          faceReferencePhotoUrl: storedRef.url,
+          dpdpConsentGiven: true,
+          dpdpConsentAt: new Date(),
+          dpdpConsentVersion: settings.dpdpPolicyVersion,
+        },
+      });
+
+      await tx.locationConsentLog.create({
+        data: {
+          employeeId: employee.id,
+          consentType: "BIOMETRIC_AND_LOCATION",
+          consentVersion: settings.dpdpPolicyVersion,
+          consentText: settings.dpdpPolicyText,
+          accepted: true,
+          ipAddress:
+            params.request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+          userAgent: params.request?.headers.get("user-agent") ?? null,
+        },
+      });
+
+      await tx.faceReenrollRequest.updateMany({
+        where: { employeeId: employee.id, status: ApprovalStatus.APPROVED },
+        data: { status: ApprovalStatus.CANCELLED },
+      });
+
+      if (params.deviceId) {
+        const existingTrusted = await tx.employeeDevice.count({
+          where: { employeeId: employee.id, isTrusted: true },
+        });
+        await tx.employeeDevice.upsert({
+          where: {
+            employeeId_deviceId: {
+              employeeId: employee.id,
+              deviceId: params.deviceId,
+            },
+          },
+          update: {
+            lastSeenAt: new Date(),
+            uaHash: params.uaHash ?? undefined,
+            label: params.deviceLabel ?? undefined,
+            ...(existingTrusted === 0 ? { isTrusted: true } : {}),
+          },
+          create: {
+            employeeId: employee.id,
+            deviceId: params.deviceId,
+            uaHash: params.uaHash ?? null,
+            label: params.deviceLabel ?? "Enrollment Device",
+            isTrusted: existingTrusted === 0,
+          },
+        });
+      }
+    });
+
+    await logAudit({
+      actorId: params.actorUserId,
+      action: "CREATE",
+      entityType: "FaceEnrollment",
+      entityId: employee.id,
+      after: {
+        sampleCount: analyzedSamples.length,
+        consentVersion: settings.dpdpPolicyVersion,
+      },
+      request: params.request,
+    });
+
+    return {
+      enrolled: true,
+      sampleCount: analyzedSamples.length,
+    };
+  }
+
+  async verify(params: {
+    employeeId: string;
+    imageBase64: string;
+    livenessFrames?: string[];
+    threshold?: number;
+  }): Promise<VerifyResult> {
+    const settings = await getOrCreateAttendanceSettings();
+    const threshold = params.threshold ?? settings.faceMatchThreshold;
+
+    let livenessPassed = true;
+    let livenessReason = "Verified";
+
+    if (params.livenessFrames && params.livenessFrames.length >= 2) {
+      const liveness = await this.detectLiveness(params.livenessFrames);
+      livenessPassed = liveness.passed;
+      livenessReason = liveness.reason;
+      if (!livenessPassed) {
+        return {
+          matched: false,
+          score: 0,
+          livenessPassed: false,
+          livenessReason,
+          faceCount: 1,
+          feedback: [livenessReason],
+        };
+      }
+    }
+
+    const templates = await prisma.faceTemplate.findMany({
+      where: { employeeId: params.employeeId },
+      select: { encryptedEmbedding: true, iv: true, authTag: true },
+    });
+
+    if (templates.length === 0) {
+      return {
+        matched: false,
+        score: 0,
+        livenessPassed,
+        livenessReason,
+        faceCount: 0,
+        feedback: ["No enrolled face templates found for this employee."],
+      };
+    }
+
+    const referenceEmbeddings = templates.map((t) =>
+      decryptEmbedding(t.encryptedEmbedding, t.iv, t.authTag)
+    );
+
+    const verifyRes = await postFaceWorker<{
+      matched: boolean;
+      score: number;
+      faceCount: number;
+      highConfFaceCount?: number;
+      faceAreaRatio?: number;
+      detScore?: number;
+      blurScore?: number;
+      brightness?: number;
+      feedback: string[];
+      embedding?: number[] | null;
+    }>("/verify", {
+      image: params.imageBase64,
+      referenceEmbeddings,
+      threshold,
+    });
+
+    return {
+      matched: verifyRes.matched,
+      score: verifyRes.score,
+      livenessPassed,
+      livenessReason,
+      faceCount: verifyRes.faceCount,
+      highConfFaceCount: verifyRes.highConfFaceCount,
+      faceAreaRatio: verifyRes.faceAreaRatio,
+      detScore: verifyRes.detScore,
+      blurScore: verifyRes.blurScore,
+      brightness: verifyRes.brightness,
+      feedback: verifyRes.feedback,
+      embedding: verifyRes.embedding,
+    };
+  }
+}
+
+export async function findBestOtherEmployeeMatch(
+  excludeEmployeeId: string,
+  queryEmbedding: number[],
+  threshold: number
+): Promise<{
+  matchedEmployeeId: string | null;
+  matchedEmployeeName?: string;
+  score: number;
+}> {
+  const otherTemplates = await prisma.faceTemplate.findMany({
+    where: { employeeId: { not: excludeEmployeeId } },
+    select: { employeeId: true, encryptedEmbedding: true, iv: true, authTag: true },
+  });
+  if (otherTemplates.length === 0) {
+    return { matchedEmployeeId: null, score: 0 };
+  }
+
+  const galleryMap = new Map<string, number[][]>();
+  for (const tpl of otherTemplates) {
+    const vec = decryptEmbedding(tpl.encryptedEmbedding, tpl.iv, tpl.authTag);
+    const list = galleryMap.get(tpl.employeeId) ?? [];
+    list.push(vec);
+    galleryMap.set(tpl.employeeId, list);
+  }
+  const gallery = Array.from(galleryMap.entries()).map(([employeeId, embeddings]) => ({
+    employeeId,
+    embeddings,
+  }));
+
+  const matchRes = await postFaceWorker<{
+    matchedEmployeeId: string | null;
+    score: number;
+  }>("/match-gallery", {
+    queryEmbedding,
+    gallery,
+    threshold,
+  });
+
+  if (!matchRes.matchedEmployeeId) {
+    return { matchedEmployeeId: null, score: matchRes.score };
+  }
+
+  const emp = await prisma.employee.findUnique({
+    where: { id: matchRes.matchedEmployeeId },
+    select: { fullName: true },
+  });
+  return {
+    matchedEmployeeId: matchRes.matchedEmployeeId,
+    matchedEmployeeName: emp?.fullName,
+    score: matchRes.score,
+  };
+}
+
+export const faceService: FaceService = new InsightFaceService();
+
+export async function withdrawBiometricConsent(
+  employeeId: string,
+  actorUserId: string,
+  request?: Request
+) {
+  const emp = await prisma.employee.findUnique({
+    where: { id: employeeId },
+    select: { faceReferencePhotoUrl: true },
+  });
+  const settings = await getOrCreateAttendanceSettings();
+
+  if (emp?.faceReferencePhotoUrl) {
+    const key = emp.faceReferencePhotoUrl.replace(/^\/api\/files\//, "");
+    await getStorageProvider().remove(key);
+  }
+
+  await prisma.$transaction([
+    prisma.faceTemplate.deleteMany({ where: { employeeId } }),
+    prisma.employee.update({
+      where: { id: employeeId },
+      data: {
+        faceStatus: FaceEnrollmentStatus.NOT_ENROLLED,
+        faceEnrolledAt: null,
+        faceReferencePhotoUrl: null,
+        dpdpConsentGiven: false,
+      },
+    }),
+    prisma.locationConsentLog.create({
+      data: {
+        employeeId,
+        consentType: "WITHDRAWAL",
+        consentVersion: settings.dpdpPolicyVersion,
+        consentText: "Employee withdrew biometric and location consent.",
+        accepted: false,
+        ipAddress: request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+        userAgent: request?.headers.get("user-agent") ?? null,
+      },
+    }),
+  ]);
+
+  await logAudit({
+    actorId: actorUserId,
+    action: "DELETE",
+    entityType: "FaceEnrollment",
+    entityId: employeeId,
+    after: { reason: "Consent withdrawn; embeddings deleted" },
+    request,
+  });
+}
+
+export async function deleteBiometricsOnExit(employeeId: string, actorUserId?: string) {
+  const emp = await prisma.employee.findUnique({
+    where: { id: employeeId },
+    select: { faceReferencePhotoUrl: true },
+  });
+  if (emp?.faceReferencePhotoUrl) {
+    const key = emp.faceReferencePhotoUrl.replace(/^\/api\/files\//, "");
+    await getStorageProvider().remove(key);
+  }
+
+  const deleted = await prisma.faceTemplate.deleteMany({ where: { employeeId } });
+  await prisma.employee.update({
+    where: { id: employeeId },
+    data: {
+      faceStatus: FaceEnrollmentStatus.NOT_ENROLLED,
+      faceReferencePhotoUrl: null,
+    },
+  });
+
+  if (deleted.count > 0) {
+    await logAudit({
+      actorId: actorUserId ?? null,
+      action: "DELETE",
+      entityType: "FaceEnrollment",
+      entityId: employeeId,
+      after: { reason: "Auto-deleted on employee exit", deletedTemplates: deleted.count },
+    });
+  }
+}

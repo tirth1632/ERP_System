@@ -1,0 +1,10 @@
+{
+  "name": "Joyous Industries HRM",
+  "short_name": "Joyous HRM",
+  "description": "Attendance, Face Verification & Field Visit Portal for Joyous Industries",
+  "start_url": "/hrm",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#d97706",
+  "orientation": "portrait"
+}
