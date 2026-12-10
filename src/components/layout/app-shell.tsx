@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Briefcase,
   Building2,
   LayoutDashboard,
   Menu,
@@ -27,6 +28,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard },
+  { label: "CRM", href: "/crm", icon: Briefcase, permission: "leads:read" },
   { label: "HRM", href: "/hrm", icon: Users, permission: "hrm:read" },
   { label: "Settings", href: "/settings", icon: Settings, permission: "settings:read" },
 ];
@@ -55,7 +57,7 @@ export function AppShell({
         </div>
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold text-white">{companyName}</p>
-          <p className="text-[11px] text-slate-400">HRM &amp; Admin Portal</p>
+          <p className="text-[11px] text-slate-400">CRM, HRM &amp; Admin Portal</p>
         </div>
       </div>
 

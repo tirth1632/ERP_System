@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Building2, Settings, Users } from "lucide-react";
+import { Briefcase, Building2, Settings, Users } from "lucide-react";
 import { getCurrentUser, hasPermission, ROLE_LABELS } from "@/lib/rbac";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,13 @@ export default async function DashboardHomePage() {
   if (!user) redirect("/login");
 
   const quickLinks = [
+    {
+      title: "CRM",
+      description: "Leads, customers, follow-ups & GST quotations for Joyous Industries",
+      href: "/crm",
+      icon: Briefcase,
+      show: hasPermission(user.role, "leads:read"),
+    },
     {
       title: "HRM",
       description: "Human Resource Management workspace for Joyous Industries",
