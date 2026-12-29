@@ -1,3 +1,6 @@
+import { spawn, spawnSync } from "child_process";
+import fs from "fs";
+import path from "path";
 import { ApprovalStatus, FaceEnrollmentStatus, HrmRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
@@ -5,8 +8,13 @@ import { decryptEmbedding, encryptEmbedding } from "@/lib/crypto";
 import { getStorageProvider } from "@/lib/storage";
 
 export const DEFAULT_DPDP_POLICY_VERSION = "DPDP-2026-v1";
-export const DEFAULT_DPDP_POLICY_TEXT =
+const ORIGINAL_ATTENDANCE_NOTICE =
   "Joyous Industries collects encrypted facial recognition templates (numeric embeddings, not raw photos) solely for 1:1 attendance verification and field-visit confirmation, and captures GPS location strictly at punch-in, punch-out, and logged field visits (never continuous background tracking). Templates are retained during active employment and automatically deleted upon exit or consent withdrawal. Attendance selfies are purged after the configured retention period (default 90 days). You may withdraw consent at any time from My Attendance and fall back to manual regularization.";
+
+export const DEFAULT_DPDP_POLICY_TEXT = ORIGINAL_ATTENDANCE_NOTICE.replace(
+  "strictly at punch-in, punch-out, and logged field visits (never continuous background tracking)",
+  "at punch-in, punch-out and logged field visits. This consent alone does not start background tracking. You can separately share your location with admins during a shift. On Android this includes background GPS, battery and serving cell details. Stop sharing at any time from the app or notification"
+);
 
 export interface FrameAnalysisResult {
   faceCount: number;
@@ -77,9 +85,133 @@ export interface FaceService {
 
 const FACE_SERVICE_URL = process.env.FACE_SERVICE_URL || "http://127.0.0.1:8765";
 
-async function postFaceWorker<T>(endpoint: string, body: unknown): Promise<T> {
+const globalForFaceWorker = globalThis as unknown as {
+  __joyusFaceBootPromise?: Promise<boolean>;
+  __joyusFacePythonBin?: string;
+};
+
+function hasFaceDependencies(pyBin: string): boolean {
+  try {
+    const probe = spawnSync(
+      pyBin,
+      [
+        "-c",
+        "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('cv2') and importlib.util.find_spec('insightface') and importlib.util.find_spec('onnxruntime') else 1)",
+      ],
+      { stdio: "ignore", windowsHide: true, timeout: 5000 }
+    );
+    return probe.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function resolvePythonExecutable(): string {
+  if (globalForFaceWorker.__joyusFacePythonBin) {
+    return globalForFaceWorker.__joyusFacePythonBin;
+  }
+  if (process.env.FACE_PYTHON_BIN && fs.existsSync(process.env.FACE_PYTHON_BIN)) {
+    globalForFaceWorker.__joyusFacePythonBin = process.env.FACE_PYTHON_BIN;
+    return process.env.FACE_PYTHON_BIN;
+  }
+  const cwd = process.cwd();
+  const localCandidates = [
+    path.join(cwd, ".venv", "Scripts", "python.exe"),
+    path.join(cwd, "face", ".venv", "Scripts", "python.exe"),
+    path.join(cwd, ".venv", "bin", "python"),
+    path.join(cwd, "face", ".venv", "bin", "python"),
+    process.platform === "win32" ? "python" : "python3",
+    ...(process.platform === "win32" && process.env.LOCALAPPDATA
+      ? [
+          path.join(process.env.LOCALAPPDATA, "Programs", "Python", "Python310", "python.exe"),
+          path.join(process.env.LOCALAPPDATA, "Programs", "Python", "Python311", "python.exe"),
+        ]
+      : []),
+  ];
+  for (const cand of localCandidates) {
+    if ((cand === "python" || cand === "python3" || fs.existsSync(cand)) && hasFaceDependencies(cand)) {
+      globalForFaceWorker.__joyusFacePythonBin = cand;
+      return cand;
+    }
+  }
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+async function isFaceServiceHealthy(timeoutMs = 1500): Promise<boolean> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${FACE_SERVICE_URL}/health`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function ensureLocalFaceServiceRunning(): Promise<boolean> {
+  if (await isFaceServiceHealthy()) return true;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(FACE_SERVICE_URL);
+  } catch {
+    return false;
+  }
+  const isLocal = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
+  if (!isLocal) return false;
+
+  if (globalForFaceWorker.__joyusFaceBootPromise) {
+    return globalForFaceWorker.__joyusFaceBootPromise;
+  }
+
+  globalForFaceWorker.__joyusFaceBootPromise = (async () => {
+    try {
+      const scriptPath = path.join(process.cwd(), "face", "service.py");
+      if (!fs.existsSync(scriptPath)) return false;
+
+      const pyBin = resolvePythonExecutable();
+      const child = spawn(pyBin, [scriptPath], {
+        cwd: path.dirname(scriptPath),
+        env: {
+          ...process.env,
+          FACE_SERVICE_HOST: parsed.hostname,
+          FACE_SERVICE_PORT: parsed.port || "8765",
+          FACE_AUTO_RELOAD: process.env.NODE_ENV === "development" ? "true" : "false",
+          NO_ALBUMENTATIONS_UPDATE: "1",
+          PYTHONUNBUFFERED: "1",
+        },
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        if (await isFaceServiceHealthy(1000)) {
+          return true;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      globalForFaceWorker.__joyusFaceBootPromise = undefined;
+    }
+  })();
+
+  return globalForFaceWorker.__joyusFaceBootPromise;
+}
+
+async function sendFaceWorkerRequest<T>(endpoint: string, body: unknown, timeoutMs: number): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${FACE_SERVICE_URL}${endpoint}`, {
       method: "POST",
@@ -92,18 +224,42 @@ async function postFaceWorker<T>(endpoint: string, body: unknown): Promise<T> {
       throw new Error(data.error || `Face service error (${res.status})`);
     }
     return data as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function postFaceWorker<T>(endpoint: string, body: unknown): Promise<T> {
+  try {
+    return await sendFaceWorkerRequest<T>(endpoint, body, 25000);
   } catch (err) {
+    const msg = (err as Error)?.message || "";
+    const isOffline =
+      msg.includes("fetch failed") ||
+      msg.includes("ECONNREFUSED") ||
+      (err as { cause?: { code?: string } })?.cause?.code === "ECONNREFUSED";
+
+    if (isOffline) {
+      const recovered = await ensureLocalFaceServiceRunning();
+      if (recovered) {
+        try {
+          return await sendFaceWorkerRequest<T>(endpoint, body, 35000);
+        } catch (retryErr) {
+          if ((retryErr as Error).name === "AbortError") {
+            throw new Error("Face recognition service timed out");
+          }
+          throw retryErr;
+        }
+      }
+      throw new Error(
+        "Face recognition service (face/service.py) could not start on port 8765."
+      );
+    }
+
     if ((err as Error).name === "AbortError") {
       throw new Error("Face recognition service timed out");
     }
-    if ((err as Error).message.includes("fetch failed")) {
-      throw new Error(
-        "Face recognition service (face/service.py) is offline. Start it on port 8765."
-      );
-    }
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -125,7 +281,11 @@ export async function getOrCreateAttendanceSettings() {
       },
     });
   }
-  return settings;
+  // Clarify the separate shift opt-in for installations using the original default.
+  // Preserve administrator-authored notices.
+  return settings.dpdpPolicyText === ORIGINAL_ATTENDANCE_NOTICE
+    ? { ...settings, dpdpPolicyText: DEFAULT_DPDP_POLICY_TEXT }
+    : settings;
 }
 
 class InsightFaceService implements FaceService {

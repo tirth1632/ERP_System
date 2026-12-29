@@ -11,6 +11,7 @@ import {
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
+import { isAdminRole } from "@/lib/rbac";
 import { getStorageProvider } from "@/lib/storage";
 import {
   calculateLeaveDaysBreakdown,
@@ -688,6 +689,7 @@ export async function previewLeaveApplication(actor: HrmActor, input: ApplyLeave
   const esc = shouldEscalateNewLeaveToHr({
     hasReportingManager: Boolean(emp.reportingManagerId),
     reportingManagerOnLeaveToday: mgrOnLeaveToday > 0,
+    isRequesterHead: emp.hrmRole === HrmRole.MANAGER || emp.hrmRole === HrmRole.HR_ADMIN,
     totalDeductibleDays: breakdown.totalDeductibleDays,
     managerApprovalMaxDays: settings.managerApprovalMaxDays,
     requiresHrForBackdate: constraints.requiresHrForBackdate,
@@ -992,6 +994,7 @@ export async function reviewLeaveRequest(
           reportingManagerId: true,
           shiftId: true,
           departmentId: true,
+          hrmRole: true,
         },
       },
       policy: true,
@@ -1004,9 +1007,14 @@ export async function reviewLeaveRequest(
   const perm = canActorApproveLeave({
     actorHrmRole: actor.hrmRole,
     actorEmployeeId: actor.employeeId,
-    actorIsSuperAdmin: actor.user.role === "SUPER_ADMIN",
+    actorDepartmentId: actor.departmentId,
+    actorActingDepartmentIds: actor.actingDepartmentIds,
+    actorActingForHeadIds: actor.actingForHeadEmployeeIds,
+    actorIsSuperAdmin: isAdminRole(actor.user),
     targetEmployeeId: lr.employeeId,
     targetManagerId: lr.employee.reportingManagerId,
+    targetDepartmentId: lr.employee.departmentId,
+    targetHrmRole: lr.employee.hrmRole,
     approvalStage: lr.approvalStage,
     requiresHrApproval: lr.requiresHrApproval,
     status: lr.status,
@@ -2596,6 +2604,7 @@ export async function listLeaveWorkspace(
     myCompOffs,
     myLedger,
     scopedRequests,
+    teamActivity,
     scopedBalances,
     calendarLeaves,
     deptActiveCountsRaw,
@@ -2659,6 +2668,7 @@ export async function listLeaveWorkspace(
                 empCode: true,
                 fullName: true,
                 designation: true,
+                hrmRole: true,
                 departmentId: true,
                 department: { select: { id: true, name: true, minStaffingCount: true, minStaffingPercent: true } },
                 reportingManagerId: true,
@@ -2670,7 +2680,30 @@ export async function listLeaveWorkspace(
             daysBreakdown: { orderBy: { date: "asc" } },
           },
           orderBy: [{ status: "asc" }, { createdAt: "desc" }],
-          take: 150,
+        })
+      : Promise.resolve([]),
+    // The approval queue filters must not hide staffing conflicts or change the team totals.
+    isManager
+      ? prisma.leaveRequest.findMany({
+          where: {
+            deletedAt: null,
+            employee: scope,
+            OR: [
+              { status: ApprovalStatus.PENDING },
+              { status: ApprovalStatus.APPROVED, OR: [
+                { fromDate: { lte: calEnd }, toDate: { gte: calStart } },
+                { toDate: { gte: todayIst } },
+                ...(params.fromDate || params.toDate ? [{
+                  fromDate: params.toDate ? { lte: toUtcDateOnly(params.toDate) } : undefined,
+                  toDate: params.fromDate ? { gte: toUtcDateOnly(params.fromDate) } : undefined,
+                }] : []),
+              ] },
+            ],
+          },
+          select: {
+            id: true, employeeId: true, fromDate: true, toDate: true, status: true,
+            employee: { select: { departmentId: true, fullName: true, empCode: true } },
+          },
         })
       : Promise.resolve([]),
     isManager || isAcct
@@ -2741,22 +2774,22 @@ export async function listLeaveWorkspace(
   ]);
 
   // Company Summary KPIs (Manager/HR)
-  const pendingApprovals = scopedRequests.filter(
+  const pendingApprovals = teamActivity.filter(
     (r) => r.status === ApprovalStatus.PENDING
   ).length;
-  const onLeaveToday = scopedRequests.filter(
+  const onLeaveToday = teamActivity.filter(
     (r) =>
       r.status === ApprovalStatus.APPROVED &&
       r.fromDate.getTime() <= todayIst.getTime() &&
       r.toDate.getTime() >= todayIst.getTime()
   ).length;
-  const upcomingThisWeek = scopedRequests.filter(
+  const upcomingThisWeek = teamActivity.filter(
     (r) =>
       r.status === ApprovalStatus.APPROVED &&
       r.fromDate.getTime() > todayIst.getTime() &&
       r.fromDate.getTime() <= weekAhead.getTime()
   ).length;
-  const approvedThisMonth = scopedRequests.filter(
+  const approvedThisMonth = teamActivity.filter(
     (r) =>
       r.status === ApprovalStatus.APPROVED &&
       r.fromDate.getTime() <= monthEnd.getTime() &&
@@ -2772,7 +2805,7 @@ export async function listLeaveWorkspace(
   );
 
   const enrichedTeamRequests = scopedRequests.map((r) => {
-    const overlaps = scopedRequests
+    const overlaps = teamActivity
       .filter(
         (other) =>
           other.id !== r.id &&
@@ -2799,9 +2832,14 @@ export async function listLeaveWorkspace(
     const perm = canActorApproveLeave({
       actorHrmRole: actor.hrmRole,
       actorEmployeeId: actor.employeeId,
-      actorIsSuperAdmin: actor.user.role === "SUPER_ADMIN",
+      actorDepartmentId: actor.departmentId,
+      actorActingDepartmentIds: actor.actingDepartmentIds,
+      actorActingForHeadIds: actor.actingForHeadEmployeeIds,
+      actorIsSuperAdmin: isAdminRole(actor.user),
       targetEmployeeId: r.employeeId,
       targetManagerId: r.employee.reportingManagerId,
+      targetDepartmentId: r.employee.departmentId,
+      targetHrmRole: r.employee.hrmRole,
       approvalStage: r.approvalStage,
       requiresHrApproval: r.requiresHrApproval,
       status: r.status,

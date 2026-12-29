@@ -250,8 +250,12 @@ export async function createRegularizationRequest(
     monthlyCap: settings.regularizationMonthlyCap,
   });
 
-  const requiresHrApproval = winCheck.isOverWindow || capCheck.isOverCap;
+  const isRequesterHead = emp.hrmRole === HrmRole.MANAGER || emp.hrmRole === HrmRole.HR_ADMIN;
+  const requiresHrApproval = winCheck.isOverWindow || capCheck.isOverCap || isRequesterHead;
   const escalationReasons: string[] = [];
+  if (isRequesterHead) {
+    escalationReasons.push("HEAD_REQUEST_REQUIRES_ADMIN");
+  }
   if (winCheck.isOverWindow) {
     escalationReasons.push(
       `OVER_WINDOW (${winCheck.daysBack}d > ${settings.regularizationWindowDays}d)`
@@ -311,7 +315,7 @@ export async function createRegularizationRequest(
   }
 
   const initialStage =
-    emp.reportingManagerId || !requiresHrApproval ? "MANAGER_PENDING" : "HR_PENDING";
+    !requiresHrApproval && emp.reportingManagerId ? "MANAGER_PENDING" : "HR_PENDING";
 
   const reg = await prisma.attendanceRegularization.create({
     data: {
@@ -455,11 +459,16 @@ export async function reviewRegularizationRequest(
   const authCheck = canActorApproveRegularization({
     actorUserId: actor.user.id,
     actorEmployeeId: actor.employeeId,
-    actorRole: actor.user.role,
+    actorRole: actor.user.roleCode || actor.user.role,
     actorHrmRole: actor.hrmRole,
+    actorDepartmentId: actor.departmentId,
+    actorActingDepartmentIds: actor.actingDepartmentIds,
+    actorActingForHeadIds: actor.actingForHeadEmployeeIds,
     requesterEmployeeId: reg.employeeId,
     requesterUserId: reg.employee.userId,
     reportingManagerId: reg.employee.reportingManagerId,
+    requesterDepartmentId: reg.employee.departmentId,
+    requesterHrmRole: reg.employee.hrmRole,
     approvalStage: reg.approvalStage,
     requiresHrApproval: reg.requiresHrApproval,
   });

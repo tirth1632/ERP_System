@@ -1,124 +1,202 @@
-import { Role } from "@prisma/client";
+import { cache } from "react";
+import { DataScope, PermissionLevel, Role } from "@prisma/client";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/audit";
+import { verifyViewAsToken, VIEW_AS_COOKIE_NAME } from "@/lib/view-as";
+import {
+  evaluateLegacyPermission,
+  getDefaultMatrixForRole,
+  LegacyPermission,
+  MatrixEntry,
+  ModuleKey,
+  normalizeRoleCode,
+  satisfiesAccessLevel,
+  SYSTEM_ROLE_LABELS,
+} from "@/lib/rbac-matrix";
 
-export type Permission =
-  | "hrm:read"
-  | "hrm:write"
-  | "leads:read"
-  | "leads:write"
-  | "leads:delete"
-  | "leads:reopen"
-  | "leads:import"
-  | "leads:export"
-  | "customers:read"
-  | "customers:write"
-  | "customers:delete"
-  | "activities:write"
-  | "quotations:read"
-  | "quotations:write"
-  | "quotations:convert"
-  | "products:read"
-  | "products:write"
-  | "reports:read"
-  | "reports:export"
-  | "settings:read"
-  | "settings:write"
-  | "users:manage"
-  | "audit:read";
-
-const ROLE_PERMISSIONS: Record<Role, Set<Permission>> = {
-  SUPER_ADMIN: new Set<Permission>([
-    "hrm:read",
-    "hrm:write",
-    "leads:read",
-    "leads:write",
-    "leads:delete",
-    "leads:reopen",
-    "leads:import",
-    "leads:export",
-    "customers:read",
-    "customers:write",
-    "customers:delete",
-    "activities:write",
-    "quotations:read",
-    "quotations:write",
-    "quotations:convert",
-    "products:read",
-    "products:write",
-    "reports:read",
-    "reports:export",
-    "settings:read",
-    "settings:write",
-    "users:manage",
-    "audit:read",
-  ]),
-  SALES_MANAGER: new Set<Permission>([
-    "hrm:read",
-    "hrm:write",
-    "leads:read",
-    "leads:write",
-    "leads:delete",
-    "leads:reopen",
-    "leads:import",
-    "leads:export",
-    "customers:read",
-    "customers:write",
-    "customers:delete",
-    "activities:write",
-    "quotations:read",
-    "quotations:write",
-    "quotations:convert",
-    "products:read",
-    "products:write",
-    "reports:read",
-    "reports:export",
-    "settings:read",
-    "audit:read",
-  ]),
-  SALES_EXECUTIVE: new Set<Permission>([
-    "hrm:read",
-    "leads:read",
-    "leads:write",
-    "leads:import",
-    "leads:export",
-    "customers:read",
-    "customers:write",
-    "activities:write",
-    "quotations:read",
-    "quotations:write",
-    "quotations:convert",
-    "products:read",
-    "reports:read",
-    "reports:export",
-  ]),
-  VIEWER: new Set<Permission>([
-    "hrm:read",
-    "leads:read",
-    "customers:read",
-    "quotations:read",
-    "products:read",
-    "reports:read",
-    "reports:export",
-  ]),
-};
+export type Permission = LegacyPermission;
 
 export interface SessionUser {
   id: string;
   name: string;
   email: string;
   role: Role;
+  roleCode: string;
+  roleName: string;
   phone?: string | null;
+  employeeId: string | null;
+  empCode: string | null;
+  departmentId: string | null;
+  departmentName: string | null;
+  sessionVersion: number;
+  mustChangePassword: boolean;
+  twoFactorEnabled: boolean;
+  isViewAsPreview?: boolean;
+  realAdminId?: string;
+  realAdminName?: string;
+  matrix: Record<ModuleKey, MatrixEntry>;
 }
 
-export function hasPermission(role: Role | undefined | null, permission: Permission): boolean {
-  if (!role) return false;
-  return ROLE_PERMISSIONS[role]?.has(permission) ?? false;
+const MATRIX_CACHE_TTL_MS = 30_000;
+let matrixCache: {
+  expiresAt: number;
+  byRole: Map<string, Record<ModuleKey, MatrixEntry>>;
+  roleNames: Map<string, string>;
+} | null = null;
+
+export function invalidatePermissionMatrixCache() {
+  matrixCache = null;
 }
 
-export function isRecordScopedToUser(role: Role): boolean {
-  return role === Role.SALES_EXECUTIVE;
+export async function loadPermissionMatrixFromDb(): Promise<{
+  byRole: Map<string, Record<ModuleKey, MatrixEntry>>;
+  roleNames: Map<string, string>;
+}> {
+  if (matrixCache && Date.now() < matrixCache.expiresAt) {
+    return matrixCache;
+  }
+
+  const [roles, rows] = await Promise.all([
+    prisma.portalRole.findMany({ select: { code: true, name: true, isActive: true } }),
+    prisma.modulePermission.findMany({
+      orderBy: [{ sortOrder: "asc" }],
+    }),
+  ]);
+
+  const roleNames = new Map<string, string>(
+    Object.entries(SYSTEM_ROLE_LABELS)
+  );
+  const inactive = new Set(roles.filter(r => !r.isActive).map(r => r.code));
+  for (const key of roleNames.keys()) {
+    if (inactive.has(normalizeRoleCode(undefined, key))) roleNames.delete(key);
+  }
+  for (const r of roles) if (r.isActive) roleNames.set(r.code, r.name);
+
+  const byRole = new Map<string, Record<ModuleKey, MatrixEntry>>();
+  for (const row of rows) {
+    if (inactive.has(row.roleCode)) continue;
+    let map = byRole.get(row.roleCode);
+    if (!map) {
+      map = getDefaultMatrixForRole(row.roleCode);
+      byRole.set(row.roleCode, map);
+    }
+    const key = row.moduleKey as ModuleKey;
+    map[key] = {
+      moduleKey: key,
+      moduleLabel: row.moduleLabel,
+      accessLevel: row.accessLevel,
+      scope: row.scope,
+      notes: row.notes,
+      constraintsJson: (row.constraintsJson as Record<string, unknown> | null) ?? null,
+    };
+  }
+
+  matrixCache = {
+    expiresAt: Date.now() + MATRIX_CACHE_TTL_MS,
+    byRole,
+    roleNames,
+  };
+
+  return matrixCache;
+}
+
+export async function getRoleMatrix(roleCode: string): Promise<Record<ModuleKey, MatrixEntry>> {
+  const norm = normalizeRoleCode(undefined, roleCode);
+  try {
+    const { byRole } = await loadPermissionMatrixFromDb();
+    return byRole.get(norm) ?? getDefaultMatrixForRole(norm);
+  } catch {
+    return getDefaultMatrixForRole(norm);
+  }
+}
+
+export function hasModuleAccess(
+  userOrRole: SessionUser | Role | string | undefined | null,
+  moduleKey: ModuleKey,
+  requiredLevel: PermissionLevel = "VIEW"
+): boolean {
+  if (!userOrRole) return false;
+  if (typeof userOrRole === "object" && "matrix" in userOrRole) {
+    const entry = userOrRole.matrix[moduleKey];
+    return satisfiesAccessLevel(entry?.accessLevel, requiredLevel);
+  }
+  const roleCode = normalizeRoleCode(String(userOrRole));
+  const defaults = getDefaultMatrixForRole(roleCode);
+  return satisfiesAccessLevel(defaults[moduleKey]?.accessLevel, requiredLevel);
+}
+
+export function getModuleAccess(
+  user: SessionUser | null | undefined,
+  moduleKey: ModuleKey
+): { accessLevel: PermissionLevel; scope: DataScope; constraintsJson?: Record<string, unknown> | null } {
+  if (!user) return { accessLevel: "NONE", scope: "OWN" };
+  const entry = user.matrix[moduleKey];
+  if (!entry) return { accessLevel: "NONE", scope: "OWN" };
+  return {
+    accessLevel: entry.accessLevel,
+    scope: entry.scope,
+    constraintsJson: entry.constraintsJson,
+  };
+}
+
+export function isModulePartVisible(
+  user: SessionUser | null | undefined,
+  moduleKey: ModuleKey,
+  partKey: string
+): boolean {
+  if (!user) return false;
+  const entry = user.matrix[moduleKey];
+  if (!entry || entry.accessLevel === "NONE") return false;
+  const visibleParts = entry.constraintsJson?.visibleParts as Record<string, boolean> | undefined;
+  if (!visibleParts) return true;
+  if (partKey in visibleParts) return Boolean(visibleParts[partKey]);
+  return true;
+}
+
+/**
+ * Resolves legacy permissions against either a live SessionUser (DB matrix) or a Role/roleCode fallback.
+ */
+export function hasPermission(
+  roleOrUser: SessionUser | Role | string | undefined | null,
+  permission: Permission
+): boolean {
+  if (!roleOrUser) return false;
+  if (typeof roleOrUser === "object" && "matrix" in roleOrUser) {
+    return evaluateLegacyPermission(roleOrUser.matrix, permission);
+  }
+  const norm = normalizeRoleCode(String(roleOrUser));
+  return evaluateLegacyPermission(getDefaultMatrixForRole(norm), permission);
+}
+
+export function isAdminRole(userOrRole: SessionUser | Role | string | undefined | null): boolean {
+  if (!userOrRole) return false;
+  const code =
+    typeof userOrRole === "object" && "roleCode" in userOrRole
+      ? userOrRole.roleCode
+      : normalizeRoleCode(String(userOrRole));
+  return code === "ADMIN";
+}
+
+export function isRecordScopedToUser(
+  roleOrUser: SessionUser | Role | string,
+  crmScopeOverride?: string | null
+): boolean {
+  if (typeof roleOrUser === "object" && "matrix" in roleOrUser) {
+    const cell = roleOrUser.matrix.crm;
+    if (!cell || cell.accessLevel === "NONE") return true;
+    if (roleOrUser.roleCode === "ADMIN") return false;
+    // Until team membership can be resolved, restrict non-company scopes to assigned records.
+    return cell.accessLevel === "ASSIGNED" || cell.accessLevel === "OWN" ||
+      (crmScopeOverride ?? cell.scope) !== "ALL";
+  }
+  const norm = normalizeRoleCode(String(roleOrUser));
+  if (norm === "ADMIN") return false;
+  if (norm === "SALES_HEAD") return false;
+  return true;
 }
 
 export function canAccessAssignedRecord(
@@ -126,14 +204,14 @@ export function canAccessAssignedRecord(
   assignedToId: string | null | undefined,
   createdById?: string | null
 ): boolean {
-  if (!isRecordScopedToUser(user.role)) return true;
+  if (!isRecordScopedToUser(user)) return true;
   if (assignedToId === user.id) return true;
   if (!assignedToId && createdById === user.id) return true;
   return false;
 }
 
 export function ownershipWhereFilter(user: SessionUser) {
-  if (!isRecordScopedToUser(user.role)) return {};
+  if (!isRecordScopedToUser(user)) return {};
   return {
     OR: [
       { assignedToId: user.id },
@@ -142,39 +220,182 @@ export function ownershipWhereFilter(user: SessionUser) {
   };
 }
 
-export async function getCurrentUser(): Promise<SessionUser | null> {
+// React memoizes only within the current server render, never across user requests.
+export const getCurrentUser = cache(async function getCurrentUser(mode?: "passive"): Promise<SessionUser | null> {
   const session = await auth();
-  if (session?.user?.id && session.user.role) {
-    return {
-      id: session.user.id,
-      name: session.user.name ?? "",
-      email: session.user.email ?? "",
-      role: session.user.role,
-      phone: session.user.phone,
-    };
+  if (!session?.user?.id) {
+    return null;
   }
 
-  // Login bypassed for now: resolve default Super Admin from DB or guest fallback
   try {
-    const defaultAdmin = await prisma.user.findFirst({
-      where: { isActive: true, role: Role.SUPER_ADMIN },
-      select: { id: true, name: true, email: true, role: true, phone: true },
-      orderBy: { createdAt: "asc" },
-    });
-    if (defaultAdmin) {
-      return defaultAdmin;
-    }
-  } catch {
-    // Fallback if DB is not yet initialized
-  }
+    const [dbUser, profileSettings] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: session.user.id },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          roleCode: true,
+          isActive: true,
+          sessionVersion: true,
+          mustChangePassword: true,
+          twoFactorEnabled: true,
+          lastActivityAt: true,
+          lockedUntil: true,
+          employee: {
+            select: {
+              id: true,
+              empCode: true,
+              status: true,
+              exitDate: true,
+              departmentId: true,
+              department: { select: { name: true } },
+            },
+          },
+        },
+      }),
+      prisma.companyProfile.findUnique({
+        where: { id: "default" },
+        select: { sessionTimeoutMinutes: true },
+      }),
+    ]);
 
-  return {
-    id: "guest-admin",
-    name: "Joyous Admin",
-    email: "admin@joyousindustries.in",
-    role: Role.SUPER_ADMIN,
-    phone: null,
-  };
+    if (!dbUser || !dbUser.isActive) return null;
+
+    // Immediate session invalidation on role change, password reset, deactivation, or logout-all
+    if (
+      typeof session.user.sessionVersion === "number" &&
+      dbUser.sessionVersion !== session.user.sessionVersion
+    ) {
+      return null;
+    }
+
+    // Check brute-force lock
+    if (dbUser.lockedUntil && dbUser.lockedUntil.getTime() > Date.now()) {
+      return null;
+    }
+
+    // Session idle timeout enforcement
+    const timeoutMins = profileSettings?.sessionTimeoutMinutes ?? 480;
+    if (
+      timeoutMins > 0 &&
+      dbUser.lastActivityAt &&
+      Date.now() - dbUser.lastActivityAt.getTime() > timeoutMins * 60_000
+    ) {
+      return null;
+    }
+
+    // Auto-deactivate exited employees once last working day is reached
+    if (dbUser.employee?.status === "EXITED") {
+      const todayEnd = new Date();
+      todayEnd.setUTCHours(23, 59, 59, 999);
+      if (!dbUser.employee.exitDate || dbUser.employee.exitDate <= todayEnd) {
+        await prisma.user.update({
+          where: { id: dbUser.id },
+          data: { isActive: false, sessionVersion: { increment: 1 } },
+        });
+        await logAudit({
+          actorId: dbUser.id,
+          action: "USER_AUTO_DEACTIVATE",
+          entityType: "User",
+          entityId: dbUser.id,
+          after: { reason: "Employee marked EXITED on last working day" },
+        });
+        return null;
+      }
+    }
+
+    // Refresh activity timestamp passively (throttled to >60s writes)
+    if (mode !== "passive" && (
+      !dbUser.lastActivityAt ||
+      Date.now() - dbUser.lastActivityAt.getTime() > 60_000
+    )) {
+      void prisma.user
+        .update({
+          where: { id: dbUser.id },
+          data: { lastActivityAt: new Date() },
+        })
+        .catch(() => {});
+    }
+
+    const effectiveRoleCode = normalizeRoleCode(dbUser.role, dbUser.roleCode);
+    const requestHeaders = await headers();
+    if (effectiveRoleCode === "ADMIN" && requestHeaders.get("x-joyous-pair") === "employee") return null;
+    if (requestHeaders.get("x-joyous-workspace") === "1" && effectiveRoleCode !== "ADMIN") return null;
+    // A failed permission lookup must never restore access revoked in the database.
+    const { byRole, roleNames } = await loadPermissionMatrixFromDb();
+
+    // Check optional Read-Only "View As Role" preview cookie (ADMIN only)
+    let previewPayload = null;
+    if (effectiveRoleCode === "ADMIN") {
+      try {
+        const cookieStore = await cookies();
+        const rawCookie = cookieStore.get(VIEW_AS_COOKIE_NAME)?.value;
+        const verified = verifyViewAsToken(rawCookie);
+        if (verified && verified.startedById === dbUser.id) {
+          previewPayload = verified;
+        }
+      } catch {
+        // cookies() unavailable in non-request test contexts
+      }
+    }
+
+    const finalRoleCode = previewPayload
+      ? normalizeRoleCode(undefined, previewPayload.roleCode)
+      : effectiveRoleCode;
+    if (!roleNames.has(finalRoleCode)) return null;
+    const matrix = byRole.get(finalRoleCode) ?? getDefaultMatrixForRole(finalRoleCode);
+
+    return {
+      id: previewPayload?.targetUserId ?? dbUser.id,
+      name: previewPayload?.targetName ?? dbUser.name,
+      email: dbUser.email,
+      role: dbUser.role,
+      roleCode: finalRoleCode,
+      roleName: roleNames.get(finalRoleCode) ?? finalRoleCode,
+      phone: dbUser.phone,
+      employeeId: previewPayload ? (previewPayload.targetEmployeeId ?? null) : (dbUser.employee?.id ?? null),
+      empCode: previewPayload ? null : (dbUser.employee?.empCode ?? null),
+      departmentId: previewPayload
+        ? (previewPayload.targetDepartmentId ?? null)
+        : (dbUser.employee?.departmentId ?? null),
+      departmentName: previewPayload
+        ? (previewPayload.targetDepartmentName ?? null)
+        : (dbUser.employee?.department?.name ?? null),
+      sessionVersion: dbUser.sessionVersion,
+      mustChangePassword: dbUser.mustChangePassword,
+      twoFactorEnabled: dbUser.twoFactorEnabled,
+      isViewAsPreview: Boolean(previewPayload),
+      realAdminId: previewPayload ? dbUser.id : undefined,
+      realAdminName: previewPayload ? dbUser.name : undefined,
+      matrix,
+    };
+  } catch {
+    return null;
+  }
+});
+
+export async function requirePageAccess(
+  moduleKey?: ModuleKey,
+  requiredLevel: PermissionLevel = "VIEW"
+): Promise<SessionUser> {
+  const session = await auth();
+  const user = await getCurrentUser();
+  if (!user) {
+    if (session?.user?.id) {
+      redirect("/api/auth/session-expired");
+    }
+    redirect("/login");
+  }
+  if (user.mustChangePassword) {
+    redirect("/change-password");
+  }
+  if (moduleKey && !hasModuleAccess(user, moduleKey, requiredLevel)) {
+    redirect("/forbidden");
+  }
+  return user;
 }
 
 export async function requireApiAuth(permission?: Permission): Promise<
@@ -188,18 +409,69 @@ export async function requireApiAuth(permission?: Permission): Promise<
       error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
     };
   }
-  if (permission && !hasPermission(user.role, permission)) {
+  if (permission && !hasPermission(user, permission)) {
     return {
       user: null,
-      error: NextResponse.json({ error: "Forbidden: insufficient permissions" }, { status: 403 }),
+      error: NextResponse.json(
+        { error: "Forbidden: insufficient permissions", requiredPermission: permission },
+        { status: 403 }
+      ),
     };
   }
   return { user, error: null };
 }
 
-export const ROLE_LABELS: Record<Role, string> = {
-  SUPER_ADMIN: "Super Admin",
-  SALES_MANAGER: "Sales Manager",
-  SALES_EXECUTIVE: "Sales Executive",
-  VIEWER: "Viewer",
-};
+export async function requireModuleApiAccess(
+  moduleKey: ModuleKey,
+  requiredLevel: PermissionLevel = "VIEW"
+): Promise<
+  | { user: SessionUser; error: null }
+  | { user: null; error: NextResponse }
+> {
+  const user = await getCurrentUser();
+  if (!user) {
+    return {
+      user: null,
+      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
+  if (!hasModuleAccess(user, moduleKey, requiredLevel)) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        {
+          error: "Forbidden: you do not have access to this module or action.",
+          moduleKey,
+          requiredLevel,
+        },
+        { status: 403 }
+      ),
+    };
+  }
+  return { user, error: null };
+}
+
+export async function requireAdminOnlyApi(): Promise<
+  | { user: SessionUser; error: null }
+  | { user: null; error: NextResponse }
+> {
+  const user = await getCurrentUser();
+  if (!user) {
+    return {
+      user: null,
+      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
+  if (user.isViewAsPreview || user.roleCode !== "ADMIN") {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: "Forbidden: Admin access required" },
+        { status: 403 }
+      ),
+    };
+  }
+  return { user, error: null };
+}
+
+export const ROLE_LABELS: Record<string, string> = SYSTEM_ROLE_LABELS;

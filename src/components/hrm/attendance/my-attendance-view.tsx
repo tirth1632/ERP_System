@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -141,12 +142,11 @@ export function MyAttendanceView({
 }) {
   const [faceStatus, setFaceStatus] = useState<FaceEnrollmentStatus>(initialFaceStatus);
   const [data, setData] = useState<AttendanceOverviewPayload | null>(null);
-  const [customers, setCustomers] = useState<Array<{ id: string; companyName: string }>>([]);
   const [loading, setLoading] = useState(true);
 
-  const now = new Date();
-  const [month, setMonth] = useState(now.getMonth() + 1);
-  const [year, setYear] = useState(now.getFullYear());
+  const now = new Date(Date.now() + 330 * 60000);
+  const [month, setMonth] = useState(now.getUTCMonth() + 1);
+  const [year, setYear] = useState(now.getUTCFullYear());
 
   // Regularization form
   const regFormRef = useRef<HTMLDivElement | null>(null);
@@ -165,43 +165,34 @@ export function MyAttendanceView({
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [submittingReg, setSubmittingReg] = useState(false);
 
-  // Field visit form
-  const [fvCustomerId, setFvCustomerId] = useState("");
-  const [fvCustomerName, setFvCustomerName] = useState("");
-  const [fvPurpose, setFvPurpose] = useState("");
-  const [fvNotes, setFvNotes] = useState("");
-  const [submittingFv, setSubmittingFv] = useState(false);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadSequence = useRef(0);
+  const loadData = useCallback(async (background = false) => {
+    const seq = ++loadSequence.current;
+    if (!background) setLoading(true);
     try {
-      const [attRes, fvRes, consentRes] = await Promise.all([
+      const [attRes, consentRes] = await Promise.all([
         fetch(
           `/api/hrm/attendance?employeeId=${employeeId}&month=${month}&year=${year}`,
           { cache: "no-store" }
         ),
-        fetch("/api/hrm/attendance/field-visits", { cache: "no-store" }),
         fetch(`/api/hrm/face/consent?employeeId=${employeeId}`, { cache: "no-store" }),
       ]);
-      if (attRes.ok) {
-        setData(await attRes.json());
-      }
-      if (fvRes.ok) {
-        const fvData = await fvRes.json();
-        setCustomers(fvData.customers ?? []);
-      }
-      if (consentRes.ok) {
-        const cData = await consentRes.json();
-        setFaceStatus(cData.employee.faceStatus);
-      }
+      if (!attRes.ok || !consentRes.ok) throw new Error();
+      const [attendance, consent] = await Promise.all([attRes.json(), consentRes.json()]);
+      if (seq !== loadSequence.current) return;
+      setData(attendance);
+      setFaceStatus(consent.employee.faceStatus);
+    } catch {
+      if (!background && seq === loadSequence.current) toast.error("Could not load attendance. Check the PC connection.");
     } finally {
-      setLoading(false);
+      if (seq === loadSequence.current) setLoading(false);
     }
   }, [employeeId, month, year]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+  useHrmLiveRefresh(() => loadData(true));
 
   function mapFlagCodeToRegType(code: string): RegularizationRequestType {
     if (code === "MISSING_CHECKOUT") return "MISSED_CHECK_OUT";
@@ -242,7 +233,7 @@ export function MyAttendanceView({
     outsideGeofence: boolean;
     faceMatchScore: number | null;
   }) {
-    const dateStr = new Date(punch.serverTimestamp).toISOString().slice(0, 10);
+    const dateStr = new Date(Date.parse(punch.serverTimestamp) + 330 * 60000).toISOString().slice(0, 10);
     const mappedType: RegularizationRequestType = punch.outsideGeofence
       ? "GPS_NETWORK_ISSUE"
       : punch.faceMatchScore !== null && punch.faceMatchScore < 0.7
@@ -343,90 +334,13 @@ export function MyAttendanceView({
     }
   }
 
-  async function logFieldVisit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!fvCustomerName.trim()) {
-      toast.error("Enter customer or site name.");
-      return;
-    }
-    setSubmittingFv(true);
-    try {
-      if (!navigator.mediaDevices?.getUserMedia || !navigator.geolocation) {
-        toast.error("Camera and GPS are required for field visit verification (use HTTPS).");
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user" },
-        audio: false,
-      });
-      const video = document.createElement("video");
-      video.srcObject = stream;
-      await video.play();
-      await new Promise((r) => setTimeout(r, 400));
-      const snap = () => {
-        const c = document.createElement("canvas");
-        c.width = video.videoWidth || 640;
-        c.height = video.videoHeight || 480;
-        c.getContext("2d")?.drawImage(video, 0, 0, c.width, c.height);
-        return c.toDataURL("image/jpeg", 0.85);
-      };
-      const f1 = snap();
-      await new Promise((r) => setTimeout(r, 380));
-      const f2 = snap();
-      stream.getTracks().forEach((t) => t.stop());
-
-      const gps = await new Promise<{ lat: number; lng: number; acc: number }>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) =>
-            resolve({
-              lat: pos.coords.latitude,
-              lng: pos.coords.longitude,
-              acc: pos.coords.accuracy,
-            }),
-          () => reject(new Error("GPS permission denied")),
-          { enableHighAccuracy: true, timeout: 10000 }
-        );
-      });
-
-      const res = await fetch("/api/hrm/attendance/field-visits", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          employeeId,
-          customerId: fvCustomerId || null,
-          customerName: fvCustomerName.trim(),
-          purpose: fvPurpose.trim(),
-          notes: fvNotes.trim(),
-          latitude: gps.lat,
-          longitude: gps.lng,
-          gpsAccuracyMeters: gps.acc,
-          imageBase64: f2,
-          livenessFrames: [f1, f2],
-        }),
-      });
-      const out = await res.json();
-      if (!res.ok) {
-        toast.error(out.error || "Field visit logging failed");
-        return;
-      }
-      toast.success("Field visit verified & logged");
-      setFvCustomerName("");
-      setFvPurpose("");
-      setFvNotes("");
-      loadData();
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setSubmittingFv(false);
-    }
-  }
-
   const todayRecord = data?.records?.[0] ?? null;
   const punches = todayRecord?.punches ?? [];
   const lastInOut = [...punches]
     .filter((p) => p.punchType === "CHECK_IN" || p.punchType === "CHECK_OUT")
     .pop();
-  const nextPunchType = lastInOut?.punchType === "CHECK_IN" ? "CHECK_OUT" : "CHECK_IN";
+  const nextPunchType = (lastInOut ? lastInOut.punchType === "CHECK_IN" :
+    todayRecord?.checkInAt && !todayRecord.checkOutAt) ? "CHECK_OUT" : "CHECK_IN";
 
   const totalMinutes = (data?.monthlyRecords ?? []).reduce((s, r) => s + r.workMinutes, 0);
   const totalOt = (data?.monthlyRecords ?? []).reduce((s, r) => s + r.overtimeMinutes, 0);
@@ -436,9 +350,10 @@ export function MyAttendanceView({
   ).length;
 
   return (
-    <div className="space-y-6">
+    <div className="my-shift space-y-6">
       {/* Face Enrollment Gate / Management */}
       <FaceEnrollmentFlow
+        key={employeeId + faceStatus}
         employeeId={employeeId}
         isHrAdmin={isHrAdmin}
         onCompleted={() => {
@@ -546,7 +461,7 @@ export function MyAttendanceView({
       )}
 
       {/* Check-in / Check-out Kiosk */}
-      <div ref={kioskRef}>
+      <div className="phone-punch" ref={kioskRef}>
         <PunchKiosk
           employeeId={employeeId}
           employeeName={employeeName}
@@ -676,93 +591,39 @@ export function MyAttendanceView({
         </Card>
       </div>
 
-      {/* Field Visit & Regularization Forms */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Navigation className="h-4 w-4 text-amber-600" />
-              Log Field Visit (Face + GPS)
-            </CardTitle>
-            <CardDescription>
-              Captures face verification &amp; GPS at visit start, linked to CRM customers.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={logFieldVisit} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>CRM Customer (Optional)</Label>
-                  <Select
-                    value={fvCustomerId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setFvCustomerId(id);
-                      const found = customers.find((c) => c.id === id);
-                      if (found) setFvCustomerName(found.companyName);
-                    }}
+      {/* Attendance Regularization & Admin-Recorded Field Visits */}
+      <div className="space-y-6">
+        {(data?.fieldVisits ?? []).length > 0 && (
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base flex items-center gap-2">
+                <Navigation className="h-4 w-4 text-amber-600" />
+                Location-Verified Field Visits
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Automatically recorded when punching inside an admin-selected Field Visit location.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {data!.fieldVisits.slice(0, 6).map((fv) => (
+                <div
+                  key={fv.id}
+                  className="flex items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <span className="truncate font-medium text-slate-800">
+                    {formatDateIN(fv.visitDate)} &bull; {fv.customerName}
+                  </span>
+                  <a
+                    href={`/account?tab=expenses&fieldVisitId=${fv.id}`}
+                    className="shrink-0 font-medium text-amber-700 hover:underline"
                   >
-                    <option value="">Select CRM Customer...</option>
-                    {customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.companyName}
-                      </option>
-                    ))}
-                  </Select>
+                    Add expense to this visit
+                  </a>
                 </div>
-                <div className="space-y-1">
-                  <Label>Customer / Site Name *</Label>
-                  <Input
-                    required
-                    value={fvCustomerName}
-                    onChange={(e) => setFvCustomerName(e.target.value)}
-                    placeholder="Dealer / Builder site name"
-                  />
-                </div>
-              </div>
-              <div className="space-y-1">
-                <Label>Visit Purpose</Label>
-                <Input
-                  value={fvPurpose}
-                  onChange={(e) => setFvPurpose(e.target.value)}
-                  placeholder="e.g. Joyo Fix T3 6003 Grey Demo"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label>Notes</Label>
-                <Textarea
-                  rows={2}
-                  value={fvNotes}
-                  onChange={(e) => setFvNotes(e.target.value)}
-                />
-              </div>
-              <Button type="submit" variant="accent" disabled={submittingFv}>
-                {submittingFv ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <MapPin className="h-4 w-4" />
-                )}
-                Verify Face &amp; Log Field Visit
-              </Button>
-            </form>
-            {(data?.fieldVisits ?? []).length > 0 && (
-              <div className="mt-4 border-t border-slate-100 pt-3 space-y-1.5">
-                <p className="text-xs font-semibold text-slate-600">Recent Logged Field Visits</p>
-                {data!.fieldVisits.slice(0, 4).map((fv) => (
-                  <div key={fv.id} className="flex items-center justify-between gap-2 rounded border border-slate-200 px-2.5 py-1.5 text-xs">
-                    <span className="truncate">{formatDateIN(fv.visitDate)} &bull; {fv.customerName}</span>
-                    <a
-                      href={`/hrm?tab=expenses&fieldVisitId=${fv.id}`}
-                      className="shrink-0 font-medium text-amber-700 hover:underline"
-                    >
-                      Add expense to this visit
-                    </a>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+              ))}
+            </CardContent>
+          </Card>
+        )}
 
         <Card ref={regFormRef}>
           <CardHeader>

@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import path from "path";
-import { getCurrentUser } from "@/lib/rbac";
+import { getCurrentUser, hasPermission } from "@/lib/rbac";
 import { getStorageProvider } from "@/lib/storage";
 import { logAudit } from "@/lib/audit";
-import { canAccessEmployeeById, getHrmActor } from "@/modules/hrm/rbac";
+import { canAccessEmployeeById, getHrmActor, isHrAdmin } from "@/modules/hrm/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +26,9 @@ export async function GET(
     return NextResponse.json({ error: "File not specified" }, { status: 400 });
   }
 
+  if (segments.some(part => !part || part === "." || part === ".." || /[\\/]/.test(part))) {
+    return NextResponse.json({ error: "Invalid path" }, { status: 400 });
+  }
   if (segments[0] !== "branding") {
     const user = await getCurrentUser();
     if (!user) {
@@ -38,7 +41,9 @@ export async function GET(
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
       }
       const allowed = await canAccessEmployeeById(actor, segments[2]);
-      if (!allowed) {
+      const privateRecord = segments.length === 4 || segments.includes("biometric-ref");
+      if (!allowed || !hasPermission(actor.user, "hrm:read") || actor.user.mustChangePassword ||
+        (privateRecord && !isHrAdmin(actor) && actor.employeeId !== segments[2])) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
       if (segments.includes("biometric-ref") || segments.includes("selfies")) {
@@ -64,7 +69,7 @@ export async function GET(
       status: 200,
       headers: {
         "Content-Type": contentType,
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": segments[0] === "hrm" ? "private, no-store" : "private, max-age=3600",
       },
     });
   } catch (err) {

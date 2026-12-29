@@ -4,6 +4,7 @@ import {
   exportBankTransferCsv,
   exportBulkPayslipsZip,
   exportPayrollRegisterExcel,
+  exportSalaryStructurePdf,
   exportSinglePayslipPdf,
 } from "@/modules/hrm/services/payroll-exports.service";
 
@@ -20,6 +21,22 @@ export async function GET(request: Request) {
   const passwordMode = searchParams.get("passwordMode") || undefined;
 
   try {
+    if (type === "salary-structure") {
+      const employeeId = searchParams.get("employeeId") || "";
+      if (!employeeId) {
+        return NextResponse.json({ error: "employeeId is required" }, { status: 400 });
+      }
+      const res = await exportSalaryStructurePdf(actor, employeeId, request);
+      return new NextResponse(new Uint8Array(res.pdf), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `attachment; filename="${res.filename}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
     if (type === "payslip") {
       if (!itemId) return NextResponse.json({ error: "itemId is required" }, { status: 400 });
       const res = await exportSinglePayslipPdf(actor, itemId, { passwordMode }, request);

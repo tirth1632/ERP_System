@@ -61,11 +61,21 @@ export async function GET(request: Request) {
   if (error) return error;
 
   const { searchParams } = new URL(request.url);
+  const from = searchParams.get("fromDate");
+  const to = searchParams.get("toDate");
+  if ((from && !z.string().date().safeParse(from).success) ||
+      (to && !z.string().date().safeParse(to).success) || (from && to && from > to)) {
+    return NextResponse.json({ error: "Invalid leave date range" }, { status: 400 });
+  }
   const fyYear = searchParams.get("fyYear") || undefined;
   const month = searchParams.get("month") ? Number(searchParams.get("month")) : undefined;
   const year = searchParams.get("year") ? Number(searchParams.get("year")) : undefined;
   const departmentId = searchParams.get("departmentId") || undefined;
 
+  if ((month !== undefined && (!Number.isInteger(month) || month < 1 || month > 12)) ||
+      (year !== undefined && (!Number.isInteger(year) || year < 1900 || year > 9999))) {
+    return NextResponse.json({ error: "Invalid leave period" }, { status: 400 });
+  }
   const workspace = await listLeaveWorkspace(actor, {
     fyYear,
     month,

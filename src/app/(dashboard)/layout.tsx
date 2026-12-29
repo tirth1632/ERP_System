@@ -1,4 +1,7 @@
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
+import { prisma } from "@/lib/prisma";
+import { auth } from "@/lib/auth";
 import { getCurrentUser } from "@/lib/rbac";
 import { getOrCreateCompanyProfile } from "@/modules/shared/services/settings.service";
 import { AppShell } from "@/components/layout/app-shell";
@@ -13,19 +16,31 @@ export default async function DashboardLayout({
 }) {
   const user = await getCurrentUser();
   if (!user) {
+    const session = await auth();
+    if (session?.user?.id) {
+      redirect("/api/auth/session-expired");
+    }
     redirect("/login");
+  }
+  if (user.mustChangePassword) {
+    redirect("/change-password");
   }
 
   let companyName = "Joyous Industries";
+  let logoUrl: string | null = null;
   try {
-    const profile = await getOrCreateCompanyProfile();
+    const profile = await prisma.companyProfile.findUnique({
+      where: { id: "default" }, select: { companyName: true, logoUrl: true },
+    }) ?? await getOrCreateCompanyProfile();
     companyName = profile.companyName;
+    logoUrl = profile.logoUrl;
   } catch {
     // Fallback if DB is not yet migrated during build/boot
   }
 
   return (
-    <AppShell user={user} companyName={companyName}>
+    <AppShell user={user} companyName={companyName} logoUrl={logoUrl}
+      phoneAdmin={(await headers()).get("x-joyous-pair") === "admin"}>
       <PostLoginLocationTracker userId={user.id} />
       {children}
     </AppShell>

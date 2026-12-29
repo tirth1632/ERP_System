@@ -1,6 +1,7 @@
-import { HrmRole, Prisma, Role } from "@prisma/client";
+import { HrmRole, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
+import { mapRoleCodeToHrmRole, normalizeRoleCode } from "@/lib/rbac-matrix";
 import { HrmActor, isHrAdmin } from "@/modules/hrm/rbac";
 import { assertExportRateLimit } from "@/modules/hrm/services/payroll-exports.service";
 import { buildTablePdf, buildTableWorkbookXml } from "@/modules/hrm/payroll/pdf-zip";
@@ -151,10 +152,11 @@ export async function runDueScheduledReportsSweep(now = new Date()) {
     let delivered = 0;
     let skipped = 0;
     for (const u of users) {
+      const code = normalizeRoleCode(u.role, u.roleCode);
       const effRole =
-        u.role === Role.SUPER_ADMIN
+        code === "ADMIN"
           ? HrmRole.HR_ADMIN
-          : u.employee?.hrmRole ?? (u.role === Role.SALES_MANAGER ? HrmRole.MANAGER : HrmRole.EMPLOYEE);
+          : u.employee?.hrmRole ?? mapRoleCodeToHrmRole(code);
 
       if (!canActorViewReportTab(effRole, sched.reportKey as ReportTabKey)) {
         skipped += 1;

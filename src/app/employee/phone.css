@@ -1,0 +1,79 @@
+@media screen {
+  .joy-phone {padding-bottom:calc(104px + env(safe-area-inset-bottom))}
+  .joy-phone > header {
+    background:linear-gradient(115deg,#252758,#36317d 65%,#41459c);
+    padding:18px 18px 22px;
+    border-radius:0 0 24px 24px;
+  }
+  .joy-phone > header button {background:#ffffff18;border-radius:15px}
+  .joy-phone > header p {color:#d6d8ff}
+  .joy-phone > main {padding:18px 14px}
+  .joy-phone .phone-heading {display:flex;align-items:center;justify-content:space-between;padding-inline:3px}
+  .phone-heading h2 {font-size:24px;font-weight:700;letter-spacing:-.04em}
+  .phone-heading time {font-size:13px;color:var(--brand);font-weight:600}
+  .joy-phone nav {
+    padding:8px 5px calc(8px + env(safe-area-inset-bottom));
+    border-color:var(--hairline);
+    border-radius:22px 22px 0 0;
+    box-shadow:0 -10px 32px #090c181a;
+  }
+  .joy-phone nav button {border-radius:16px;min-width:0;font-size:clamp(10px,2.85vw,12px)}
+  .joy-phone nav button[aria-current] {background:var(--pressed);color:var(--brand);font-weight:700}
+  .joy-phone nav button span {font-size:10px;line-height:16px}
+  .joy-phone .phone-notice:not(:disabled) {border-color:var(--hairline);border-left:4px solid var(--brand)}
+  .joy-phone .phone-notice span {color:var(--brand)}
+  .joy-phone .my-shift {display:flex;flex-direction:column;gap:16px}
+  .joy-phone .my-shift > * {margin:0;min-width:0}
+  .joy-phone .phone-punch {order:-1}
+  .joy-phone .phone-punch .bg-slate-900 {background:linear-gradient(120deg,#104542,#11605e)}
+  .joy-phone :is(input:not([type=checkbox],[type=radio]),select,button:not([role=checkbox])) {min-height:42px}
+  .joy-phone :is(input,select,textarea) {min-width:0}
+  .joy-phone [role=tablist] {height:auto;display:flex;flex-wrap:wrap;overflow:visible}
+  .joy-phone [role=tab] {flex:1 1 auto;padding:8px;font-size:12px}
+  .joy-phone .phone-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px}
+  .joy-phone .phone-filters > * {width:100%;font-size:13px;padding-inline:8px}
+  .joy-phone .phone-filters > svg {display:none}
+  .joy-phone .phone-filters [aria-label="Leave department"] {grid-column:1/-1}
+  .joy-phone .phone-filters [aria-label="Find employee"] {grid-column:1/-1;grid-row:1}
+  .joy-phone .phone-metrics {grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .phone-metrics > :nth-child(1) {--tint:#ffc96d}
+  .phone-metrics > :nth-child(2) {--tint:#80bffc}
+  .phone-metrics > :nth-child(3) {--tint:#57dcc3}
+  .phone-metrics > :nth-child(4) {--tint:#ad9aff}
+  .joy-phone .phone-metrics > * {
+    background:color-mix(in srgb,var(--tint) 9%,var(--panel));
+    border:1px solid color-mix(in srgb,var(--tint) 23%,var(--panel));
+    border-radius:17px;
+  }
+  .joy-phone .phone-metrics > :last-child:nth-child(odd) {grid-column:1/-1}
+  .joy-phone .phone-metrics > * > div {padding:13px;position:relative}
+  .joy-phone .phone-metrics > * > div > div:nth-child(2) {position:absolute;bottom:10px;right:10px;padding:0;width:auto;height:auto;background:transparent}
+  .joy-phone .phone-metrics p:first-child {font-weight:600}
+  .joy-phone .phone-metrics p:nth-child(2) {font-size:24px;padding-right:18px}
+  html:not([data-theme=light]) .joy-phone .phone-metrics p:nth-child(2) {color:var(--tint)}
+  .joy-phone .phone-metrics p:nth-child(3) {padding-right:20px}
+  .joy-phone .phone-balances > * > div:nth-child(2) {display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px}
+  .joy-phone .phone-balances > * > div:nth-child(2) > div {margin:0}
+  .joy-phone .phone-balances .grid-cols-3 {grid-column:1/-1}
+  .joy-phone .phone-balances .items-start > :last-child {flex-shrink:0;white-space:nowrap}
+  .joy-phone .phone-balances .items-baseline {align-items:center}
+
+  /* Keep each record and its actions together. Leave bulk selection stays above the list. */
+  .joy-phone table.phone-records, .joy-phone .phone-records :is(tbody,thead,tr) {display:block;width:100%;min-width:0}
+  .joy-phone .phone-records th:not(:has(input)) {position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0;overflow:hidden}
+  .joy-phone .phone-records th:has(input) {display:flex;align-items:center;gap:9px;width:auto}
+  .joy-phone .phone-records th:has(input)::after {content:"Select all pending"}
+  .joy-phone .phone-records input[type=checkbox] {width:20px;height:20px}
+  .joy-phone .phone-records tbody tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:16px;border-color:var(--hairline)}
+  .joy-phone .phone-records td {display:block;min-width:0;max-width:none;padding:0;overflow-wrap:anywhere;white-space:normal}
+  .joy-phone .phone-records td:is([colspan],[data-label="Employee"],[data-label="Location"],[data-label^="Action"],[data-label="Status"]) {grid-column:1/-1}
+  .joy-phone .phone-records td[data-label="Employee"] {padding-bottom:10px;border-bottom:1px solid var(--hairline);font-size:16px}
+  .joy-phone .phone-records td[data-label="Select"] {display:none}
+  .joy-phone .phone-records td[data-label="Select"]:has(input) {display:block;grid-column:2;grid-row:1;justify-self:end;z-index:1}
+  .joy-phone .phone-records td[data-label="Select"] + td {grid-row:1;padding-right:32px}
+  .joy-phone .phone-records td[data-label]:not([data-label="Employee"],[data-label^="Action"],[data-label="Select"])::before {
+    content:attr(data-label);display:block;font-size:11px;font-weight:600;color:var(--brand);margin-bottom:4px;
+  }
+  .joy-phone .phone-records td:is([data-label="Estimated OT start"],[data-label="Check-out"]) > p + p {display:none}
+  .joy-phone .phone-records td[data-label^="Action"] > div {flex-wrap:wrap}
+}

@@ -223,6 +223,13 @@ export function isFollowUpOverdue(
   return due.getTime() < now.getTime();
 }
 
+export function endOfCrmDay(now: Date) {
+  const offset = 330 * 60_000;
+  const local = new Date(now.getTime() + offset);
+  local.setUTCHours(23, 59, 59, 999);
+  return new Date(local.getTime() - offset);
+}
+
 export function isFollowUpDueTodayOrOverdue(
   dueAt: Date | string,
   status: FollowUpStatus,
@@ -230,7 +237,6 @@ export function isFollowUpDueTodayOrOverdue(
 ): boolean {
   if (status !== FollowUpStatus.PENDING) return false;
   const due = typeof dueAt === "string" ? new Date(dueAt) : dueAt;
-  const endOfToday = new Date(now);
-  endOfToday.setHours(23, 59, 59, 999);
+  const endOfToday = endOfCrmDay(now);
   return due.getTime() <= endOfToday.getTime();
 }

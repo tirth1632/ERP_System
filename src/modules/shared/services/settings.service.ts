@@ -58,7 +58,10 @@ export async function getOrCreateCompanyProfile() {
     });
   }
 
-  return profile;
+  return {
+    ...profile,
+    salesMaxDiscountPercent: Number(profile.salesMaxDiscountPercent ?? 15),
+  };
 }
 
 export async function getLookupOptions(category?: LookupCategory) {

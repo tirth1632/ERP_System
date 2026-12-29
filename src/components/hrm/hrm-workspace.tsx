@@ -1,27 +1,48 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
+import dynamic from "next/dynamic";
+import { useHrmLiveRefresh, useHrmPolling } from "@/lib/hrm-live-sync";
 import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
   Users,
-  Wallet,
 } from "lucide-react";
-import { formatINR } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { EmployeesDirectory } from "@/components/hrm/employees-directory";
-import { HrmMastersData } from "@/components/hrm/add-employee-wizard";
-import { CompanyAttendanceView } from "@/components/hrm/attendance/company-attendance-view";
-import { OvertimeRequestsView } from "@/components/hrm/attendance/overtime-requests-view";
-import { LeaveManagementView } from "@/components/hrm/leave/leave-management-view";
-import { PayrollWorkspaceView, type HrmNavigationTarget } from "@/components/hrm/payroll/payroll-workspace-view";
-import { ExpensesWorkspaceView } from "@/components/hrm/expenses/expense-workspace-view";
-import { ReportsWorkspaceView } from "@/components/hrm/reports/reports-workspace-view";
+import Link from "next/link";
+import { EmployeesDirectory, type DirectoryPage } from "@/components/hrm/employees-directory";
+import type { HrmMastersData } from "@/components/hrm/add-employee-wizard";
+import type { HrmNavigationTarget } from "@/components/hrm/payroll/payroll-workspace-view";
 import type { ReportTabKey } from "@/modules/hrm/reports/calculations";
 import { FaceEnrollmentStatus, HrmRole } from "@prisma/client";
+
+function TabLoading() {
+  return <div role="status" className="p-6 text-sm text-slate-500">Loading section…</div>;
+}
+
+const EmployeeTrackingView = dynamic(
+  () => import("@/components/hrm/attendance/employee-tracking-view").then(mod => mod.EmployeeTrackingView),
+  { loading: TabLoading }
+);
+const CompanyAttendanceView = dynamic(
+  () => import("@/components/hrm/attendance/company-attendance-view").then(mod => mod.CompanyAttendanceView),
+  // Mount the browser-loaded attendance tabs together so their ARIA IDs match.
+  { loading: TabLoading, ssr: false }
+);
+const OvertimeRequestsView = dynamic(
+  () => import("@/components/hrm/attendance/overtime-requests-view").then(mod => mod.OvertimeRequestsView),
+  { loading: TabLoading }
+);
+const LeaveManagementView = dynamic(
+  () => import("@/components/hrm/leave/leave-management-view").then(mod => mod.LeaveManagementView),
+  { loading: TabLoading }
+);
+const ReportsWorkspaceView = dynamic(
+  () => import("./reports/final-report").then(mod => mod.FinalReport),
+  { loading: TabLoading }
+);
 
 export interface HrmSummaryData {
   totalEmployees: number;
@@ -34,38 +55,15 @@ export interface HrmSummaryData {
   pendingBreakdown: {
     leaves: number;
     regularizations: number;
-    expenses: number;
-  };
-  payrollStatus: {
-    status: string;
-    lastRunStatus?: string;
-    month: number;
-    year: number;
-    lastRunMonth?: number;
-    lastRunYear?: number;
-    totalNetPay: number;
   };
 }
 
-const MONTH_NAMES = [
-  "",
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
-
 export function HrmWorkspace({
+  initialTab,
+  initialDirectory,
   initialSummary,
   masters,
+  canReport,
   canCreateEmployee,
   canEditEmployee,
   canApproveAttendance,
@@ -75,8 +73,11 @@ export function HrmWorkspace({
   actorHrmRole,
   isSuperAdmin,
 }: {
+  initialTab: string;
+  initialDirectory?: DirectoryPage;
   initialSummary: HrmSummaryData;
   masters: HrmMastersData;
+  canReport: boolean;
   canCreateEmployee: boolean;
   canEditEmployee: boolean;
   canApproveAttendance: boolean;
@@ -87,8 +88,8 @@ export function HrmWorkspace({
   isSuperAdmin: boolean;
 }) {
   const [summary, setSummary] = useState<HrmSummaryData>(initialSummary);
-  const [activeTab, setActiveTab] = useState("employees");
-  const [preselectedVisitId, setPreselectedVisitId] = useState<string | undefined>(undefined);
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [directory, setDirectory] = useState(initialDirectory);
   const [navTarget, setNavTarget] = useState<(HrmNavigationTarget & { seq: number }) | null>(null);
 
   useEffect(() => {
@@ -108,38 +109,30 @@ export function HrmWorkspace({
   }, []);
 
   useHrmLiveRefresh(refreshSummary);
+  useHrmPolling(["attendance", "leave", "overtime"].includes(activeTab));
 
   useEffect(() => {
-    void refreshSummary();
-    emitHrmLiveUpdate("tab-change");
-  }, [activeTab, refreshSummary]);
+    // The server snapshot is valid only on the first visit to Employees.
+    if (activeTab !== "employees") setDirectory(undefined);
+  }, [activeTab]);
 
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
-    const t = sp.get("tab");
+    const t = sp.get("subtab") === "tracking" ? "tracking" : sp.get("tab");
     const sub = sp.get("subtab") || undefined;
     const statusFilter = sp.get("statusFilter") || undefined;
-    const fvId = sp.get("fieldVisitId");
-    if (fvId) setPreselectedVisitId(fvId);
     if (
-      t &&
-      ["employees", "attendance", "overtime", "leave", "payroll", "expenses", "reports"].includes(t)
+      t && (t !== "reports" || canReport) &&
+      ([...["employees", "attendance", "overtime", "leave", "reports"], ...(isSuperAdmin ? ["tracking"] : [])].includes(t))
     ) {
       setActiveTab(t);
       if (sub || statusFilter) {
         setNavTarget({ tab: t, subtab: sub, statusFilter, seq: 1 });
       }
     }
-  }, []);
+  }, [isSuperAdmin, canReport]);
 
-  function handleNavigateFromPayroll(target: HrmNavigationTarget) {
-    setActiveTab(target.tab);
-    setNavTarget((prev) => ({
-      ...target,
-      seq: (prev?.seq ?? 0) + 1,
-    }));
-  }
-
+  const selfOnly = actorHrmRole === HrmRole.EMPLOYEE && !canApproveAttendance;
   const kpis = [
     {
       label: "Total Employees",
@@ -168,26 +161,10 @@ export function HrmWorkspace({
     {
       label: "Pending Approvals",
       value: String(summary.pendingApprovals),
-      sub: `${summary.pendingBreakdown.leaves} Leave • ${summary.pendingBreakdown.expenses} Expense`,
+      sub: `${summary.pendingBreakdown.leaves} Leave • ${summary.pendingBreakdown.regularizations} Regularization`,
       icon: ClipboardCheck,
       tone: "text-blue-700",
       badge: "bg-blue-50 text-blue-700",
-    },
-    {
-      label: "Payroll Status",
-      value:
-        summary.payrollStatus.status === "NOT_RUN"
-          ? "Pending Run"
-          : summary.payrollStatus.status,
-      sub:
-        summary.payrollStatus.lastRunMonth && summary.payrollStatus.status === "NOT_RUN"
-          ? `Last (${MONTH_NAMES[summary.payrollStatus.lastRunMonth]}): ${formatINR(
-              summary.payrollStatus.totalNetPay
-            )}`
-          : `${MONTH_NAMES[summary.payrollStatus.month]} ${summary.payrollStatus.year}`,
-      icon: Wallet,
-      tone: "text-slate-900",
-      badge: "bg-amber-50 text-amber-800",
     },
   ];
 
@@ -196,20 +173,20 @@ export function HrmWorkspace({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Human Resource Management
+            People & attendance
           </h1>
           <p className="text-sm text-slate-500">
-            Joyous Industries workforce directory, attendance, leave &amp; payroll operations
+            Employee directory, attendance, overtime and leave
           </p>
         </div>
       </div>
 
       {/* Summary Cards Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-        {kpis.map((kpi) => {
+      {!selfOnly && <div className="joy-metrics joy-kpi grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {kpis.map((kpi,index) => {
           const Icon = kpi.icon;
           return (
-            <Card key={kpi.label} className="border-slate-200">
+            <Card data-tone={["sky","mint","lilac","honey","sky"][index]} key={kpi.label} className="border-slate-200">
               <CardContent className="p-4 flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-slate-500">{kpi.label}</p>
@@ -223,29 +200,34 @@ export function HrmWorkspace({
             </Card>
           );
         })}
-      </div>
+      </div>}
 
       {/* Top Tab Bar */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="w-full justify-start">
           <TabsTrigger value="employees">Employees</TabsTrigger>
           <TabsTrigger value="attendance">Attendance</TabsTrigger>
-          <TabsTrigger value="overtime">Overtime Requests</TabsTrigger>
+          {isSuperAdmin && <TabsTrigger value="tracking">Live Tracking</TabsTrigger>}
+          <TabsTrigger value="overtime">Overtime</TabsTrigger>
           <TabsTrigger value="leave">Leave</TabsTrigger>
-          <TabsTrigger value="payroll">Payroll</TabsTrigger>
-          <TabsTrigger value="expenses">Expenses</TabsTrigger>
-          {(actorHrmRole !== HrmRole.EMPLOYEE || isSuperAdmin) && (
+          {canReport && (
             <TabsTrigger value="reports">Reports</TabsTrigger>
           )}
         </TabsList>
 
         <TabsContent value="employees">
-          <EmployeesDirectory
+          {selfOnly ? <Card>
+            <CardContent className="flex items-center justify-between gap-4 p-5">
+              <div><strong>{actorEmployeeName}</strong><p className="text-sm text-slate-500">Personal details, branch and required documents</p></div>
+              {actorEmployeeId ? <Link className="rounded-md bg-slate-900 px-4 py-2 text-sm text-white" href={"/hrm/employees/" + actorEmployeeId}>My profile</Link> : <span>Contact HR to link your profile.</span>}
+            </CardContent>
+          </Card> : <EmployeesDirectory
+            initialData={directory}
             masters={masters}
             canCreate={canCreateEmployee}
             canEdit={canEditEmployee}
             onNavigateTab={setActiveTab}
-          />
+          />}
         </TabsContent>
 
         <TabsContent value="attendance">
@@ -262,6 +244,7 @@ export function HrmWorkspace({
           />
         </TabsContent>
 
+        {isSuperAdmin && <TabsContent value="tracking"><EmployeeTrackingView /></TabsContent>}
         <TabsContent value="overtime">
           <OvertimeRequestsView canApprove={canApproveAttendance} />
         </TabsContent>
@@ -276,24 +259,9 @@ export function HrmWorkspace({
           />
         </TabsContent>
 
-        <TabsContent value="payroll">
-          <PayrollWorkspaceView
-            actorEmployeeId={actorEmployeeId}
-            onNavigate={handleNavigateFromPayroll}
-          />
-        </TabsContent>
-
-        <TabsContent value="expenses">
-          <ExpensesWorkspaceView
-            initialFieldVisitId={preselectedVisitId}
-            onClearFieldVisitId={() => setPreselectedVisitId(undefined)}
-            initialSubtab={navTarget?.tab === "expenses" ? navTarget.subtab : undefined}
-            navSeq={navTarget?.seq}
-          />
-        </TabsContent>
-
-        <TabsContent value="reports">
+        {canReport && <TabsContent value="reports">
           <ReportsWorkspaceView
+            masters={masters}
             initialSubtab={
               navTarget?.tab === "reports"
                 ? (navTarget.subtab as ReportTabKey | undefined)
@@ -301,7 +269,7 @@ export function HrmWorkspace({
             }
             navSeq={navTarget?.seq}
           />
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
     </div>
   );

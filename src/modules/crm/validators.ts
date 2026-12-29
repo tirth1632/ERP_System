@@ -8,14 +8,19 @@ import {
 } from "@prisma/client";
 import { z } from "zod";
 
+const phoneSchema = z.string().trim().max(25).refine(
+  value => /^\+?[\d ()-]+$/.test(value) && /^\d{8,15}$/.test(value.replace(/\D/g, "")),
+  "Enter a phone number with 8 to 15 digits"
+);
+
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
 
 export const createLeadSchema = z.object({
   name: z.string().trim().min(2, "Contact name is required").max(120),
   company: z.string().trim().max(150).optional().nullable(),
-  phone: z.string().trim().min(8, "Valid phone number is required").max(25),
-  whatsappNumber: z.string().trim().max(25).optional().nullable(),
+  phone: phoneSchema,
+  whatsappNumber: phoneSchema.or(z.literal("")).optional().nullable(),
   email: z.string().trim().email("Invalid email").optional().or(z.literal("")).nullable(),
   city: z.string().trim().max(100).optional().nullable(),
   state: z.string().trim().max(100).optional().nullable(),
@@ -26,7 +31,7 @@ export const createLeadSchema = z.object({
   priority: z.nativeEnum(Priority).default(Priority.MEDIUM),
   estimatedQty: z.string().trim().max(80).optional().nullable(),
   estimatedValue: z.coerce.number().min(0).optional().nullable(),
-  notes: z.string().trim().max(3000).optional().nullable(),
+  notes: z.string().trim().max(3600).optional().nullable(),
   assignedToId: z.string().optional().nullable(),
   productIds: z.array(z.string()).optional(),
 });
@@ -34,8 +39,8 @@ export const createLeadSchema = z.object({
 export const updateLeadSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   company: z.string().trim().max(150).optional().nullable(),
-  phone: z.string().trim().min(8).max(25).optional(),
-  whatsappNumber: z.string().trim().max(25).optional().nullable(),
+  phone: phoneSchema.optional(),
+  whatsappNumber: phoneSchema.or(z.literal("")).optional().nullable(),
   email: z.string().trim().email().optional().or(z.literal("")).nullable(),
   city: z.string().trim().max(100).optional().nullable(),
   state: z.string().trim().max(100).optional().nullable(),
@@ -49,7 +54,7 @@ export const updateLeadSchema = z.object({
   priority: z.nativeEnum(Priority).optional(),
   estimatedQty: z.string().trim().max(80).optional().nullable(),
   estimatedValue: z.coerce.number().min(0).optional().nullable(),
-  notes: z.string().trim().max(3000).optional().nullable(),
+  notes: z.string().trim().max(3600).optional().nullable(),
   assignedToId: z.string().optional().nullable(),
   productIds: z.array(z.string()).optional(),
 });
@@ -84,8 +89,10 @@ export const createCustomerSchema = z.object({
   assignedToId: z.string().optional().nullable(),
   contactName: z.string().trim().min(2, "Primary contact name is required").max(120),
   contactDesignation: z.string().trim().max(100).optional().nullable(),
-  contactPhone: z.string().trim().min(8, "Contact phone is required").max(25),
+  contactPhone: phoneSchema,
   contactEmail: z.string().trim().email().optional().or(z.literal("")).nullable(),
+}).refine(data => !data.gstin || !data.billingStateCode || data.gstin.startsWith(data.billingStateCode), {
+  path: ["billingStateCode"], message: "Billing state must match the GSTIN",
 });
 
 export const updateCustomerSchema = z.object({
@@ -119,8 +126,10 @@ export const updateCustomerSchema = z.object({
   contactId: z.string().optional(),
   contactName: z.string().trim().min(2).max(120).optional(),
   contactDesignation: z.string().trim().max(100).optional().nullable(),
-  contactPhone: z.string().trim().min(8).max(25).optional(),
+  contactPhone: phoneSchema.optional(),
   contactEmail: z.string().trim().email().optional().or(z.literal("")).nullable(),
+}).refine(data => !data.gstin || !data.billingStateCode || data.gstin.startsWith(data.billingStateCode), {
+  path: ["billingStateCode"], message: "Billing state must match the GSTIN",
 });
 
 export const createActivitySchema = z
@@ -129,7 +138,7 @@ export const createActivitySchema = z
     subject: z.string().trim().min(2, "Subject is required").max(200),
     description: z.string().trim().max(3000).optional().nullable(),
     outcome: z.string().trim().max(300).optional().nullable(),
-    activityDate: z.string().optional(),
+    activityDate: z.string().datetime({ offset: true }).optional(),
     leadId: z.string().optional().nullable(),
     customerId: z.string().optional().nullable(),
     quotationId: z.string().optional().nullable(),
@@ -141,7 +150,7 @@ export const createActivitySchema = z
 export const createFollowUpSchema = z.object({
   title: z.string().trim().min(2, "Follow-up title is required").max(200),
   notes: z.string().trim().max(2000).optional().nullable(),
-  dueAt: z.string().min(1, "Due date/time is required"),
+  dueAt: z.string().datetime({ offset: true, message: "A valid due date and time is required" }),
   leadId: z.string().optional().nullable(),
   customerId: z.string().optional().nullable(),
   assignedToId: z.string().optional().nullable(),
@@ -152,7 +161,7 @@ export const updateFollowUpSchema = z.object({
   status: z.nativeEnum(FollowUpStatus).optional(),
   title: z.string().trim().min(2).max(200).optional(),
   notes: z.string().trim().max(2000).optional().nullable(),
-  dueAt: z.string().optional(),
+  dueAt: z.string().datetime({ offset: true }).optional(),
   logActivity: z.boolean().optional(),
 });
 
@@ -180,12 +189,14 @@ export const createQuotationSchema = z.object({
   partyStateCode: z.string().trim().min(2, "State code is required").max(4),
   billingAddress: z.string().trim().max(500).optional().nullable(),
   shippingAddress: z.string().trim().max(500).optional().nullable(),
-  validUntil: z.string().min(1, "Valid until date is required"),
+  validUntil: z.union([z.string().date(), z.string().datetime({ offset: true })]),
   status: z.enum(["DRAFT", "SENT"]).default("DRAFT"),
   termsAndConditions: z.string().trim().max(5000).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
   assignedToId: z.string().optional().nullable(),
   items: z.array(quotationLineItemSchema).min(1, "Add at least one product item"),
+}).refine(data => !data.partyGstin || data.partyGstin.startsWith(data.partyStateCode), {
+  path: ["partyStateCode"], message: "Party state must match the GSTIN",
 });
 
 export const updateQuotationSchema = z.object({

@@ -542,9 +542,11 @@ describe("Simplified 3-Screen Payroll UI & RBAC Rendering", () => {
       })
     );
     expect(reviewHtml).toContain("Needs attention (1)");
-    expect(reviewHtml).toContain("1 employees look normal");
-    expect(reviewHtml).toContain("Overtime Done (1)");
-    expect(reviewHtml).toContain("Total OT Hours:");
+    expect(reviewHtml).toContain("1 passed checks");
+    expect(reviewHtml).toContain("1 with overtime");
+    expect(reviewHtml).toContain("Overtime<strong>2h</strong>");
+    expect(reviewHtml).toContain("Check and continue");
+    expect(reviewHtml).toContain("Review progress");
     expect(reviewHtml).toContain("2h overtime");
     expect(reviewHtml).toContain("Overtime done (1)");
     expect(reviewHtml).toContain("Days Paid");

@@ -1,3 +1,4 @@
+import { payrollCost } from "@/modules/hrm/payroll/report-cost";
 import {
   ApprovalStatus,
   AttendanceFlagStatus,
@@ -45,9 +46,10 @@ import {
   StandardPayrollRuleVersion,
   validateSalaryStructureQuality,
 } from "@/modules/hrm/payroll/calculations";
+import { isAdminRole } from "@/lib/rbac";
 import {
   HrmActor,
-  isAccountantOrHr,
+  canProcessPayments, isAccountantOrHr,
   isHrAdmin,
 } from "@/modules/hrm/rbac";
 
@@ -144,7 +146,7 @@ export async function updateStandardPayrollRules(
   },
   request?: Request
 ) {
-  if (actor.user.role !== "SUPER_ADMIN") {
+  if (!isAdminRole(actor.user)) {
     throw new Error("FORBIDDEN");
   }
   if (!input.reason || input.reason.trim().length < 3) {
@@ -272,7 +274,7 @@ export async function getPreRunChecklist(month: number, year: number, minBasicPe
       where: {
         date: { gte: monthStart, lte: monthEnd },
         overtimeMinutes: { gt: 0 },
-        overtimeApproved: false,
+        overtimeApproved: false, overtimeRejectedAt: null,
       },
     }),
     prisma.leaveRequest.count({
@@ -608,7 +610,7 @@ export async function createOrRecalculatePayrollRun(
     prisma.expenseClaim.findMany({
       where: {
         status: ExpenseStatus.APPROVED,
-        payrollItemId: null,
+        OR: [{ payrollItemId: null }, ...(existingRun ? [{ payrollItem: { payrollRunId: existingRun.id } }] : [])],
         paidAt: null,
       },
     }),
@@ -624,7 +626,7 @@ export async function createOrRecalculatePayrollRun(
         month: input.month,
         year: input.year,
         status: ApprovalStatus.APPROVED,
-        payrollItemId: null,
+        OR: [{ payrollItemId: null }, ...(existingRun ? [{ payrollItem: { payrollRunId: existingRun.id } }] : [])],
       },
     }),
     prisma.taxDeclaration.findMany({
@@ -932,7 +934,7 @@ export async function createOrRecalculatePayrollRun(
 
     const empExpenses = expensesByEmp.get(emp.id) ?? [];
     const expenseReimbursement = roundAmount(
-      empExpenses.reduce((s, e) => s + Number(e.amount), 0),
+      empExpenses.reduce((s, e) => s + Number(e.netPayableAmount ?? e.approvedAmount ?? e.amount), 0),
       roundingRule
     );
 
@@ -1195,7 +1197,7 @@ export async function createOrRecalculatePayrollRun(
 
     const savedRun = existingRun
       ? await tx.payrollRun.update({
-          where: { id: existingRun.id },
+          where: { id: existingRun.id, status: PayrollRunStatus.DRAFT, updatedAt: existingRun.updatedAt },
           data: {
             totalEmployees: computedItems.length,
             totalGross,
@@ -1234,16 +1236,18 @@ export async function createOrRecalculatePayrollRun(
         },
       });
       if (item.expenseIds.length > 0) {
-        await tx.expenseClaim.updateMany({
-          where: { id: { in: item.expenseIds } },
+        const attached = await tx.expenseClaim.updateMany({
+          where: { id: { in: item.expenseIds }, payrollItemId: null, status: ExpenseStatus.APPROVED, paidAt: null },
           data: { payrollItemId: createdItem.id },
         });
+        if (attached.count !== item.expenseIds.length) throw new Error("Payroll inputs changed. Please recalculate.");
       }
       if (item.incentiveIds.length > 0) {
-        await tx.incentiveBonusEntry.updateMany({
-          where: { id: { in: item.incentiveIds } },
+        const attached = await tx.incentiveBonusEntry.updateMany({
+          where: { id: { in: item.incentiveIds }, payrollItemId: null, status: ApprovalStatus.APPROVED },
           data: { payrollItemId: createdItem.id },
         });
+        if (attached.count !== item.incentiveIds.length) throw new Error("Payroll inputs changed. Please recalculate.");
       }
     }
 
@@ -1414,8 +1418,8 @@ export async function transitionPayrollRun(
   if (!run) throw new Error("Payroll run not found.");
 
   const isHr = isHrAdmin(actor);
-  const isSuper = actor.user.role === "SUPER_ADMIN";
-  const isAcctOrHr = isAccountantOrHr(actor);
+  const isSuper = isAdminRole(actor.user);
+  const isAcctOrHr = canProcessPayments(actor);
   const now = new Date();
 
   if (input.action === "ACCOUNTANT_CONFIRM") {
@@ -1427,7 +1431,7 @@ export async function transitionPayrollRun(
       throw new Error("Payroll run must be REVIEWED or APPROVED before Accountant confirmation.");
     }
     const updated = await prisma.payrollRun.update({
-      where: { id: run.id },
+      where: { id: run.id, status: run.status, updatedAt: run.updatedAt },
       data: {
         accountantConfirmedById: actor.employeeId || actor.user.id,
         accountantConfirmedAt: now,
@@ -1477,10 +1481,11 @@ export async function transitionPayrollRun(
       throw new Error("Bank transfer reference is required to mark payroll as PAID.");
     }
     const payDate = input.paymentDate ? new Date(`${input.paymentDate}T00:00:00Z`) : now;
+    if (input.paymentDate && (!Number.isFinite(payDate.getTime()) || payDate.toISOString().slice(0, 10) !== input.paymentDate || input.paymentDate > new Date(Date.now() + 19800000).toISOString().slice(0, 10))) throw new Error("Choose a valid payment date up to today.");
 
     const paidRun = await prisma.$transaction(async (tx) => {
       const up = await tx.payrollRun.update({
-        where: { id: run.id },
+        where: { id: run.id, status: run.status, updatedAt: run.updatedAt },
         data: {
           status: PayrollRunStatus.PAID,
           paidById: actor.employeeId || actor.user.id,
@@ -1497,8 +1502,8 @@ export async function transitionPayrollRun(
           data: { paidAt: now, paymentRef: input.paymentRef!.trim() },
         });
         await tx.expenseClaim.updateMany({
-          where: { payrollItemId: { in: payableItemIds } },
-          data: { status: ExpenseStatus.PAID, paidAt: now },
+          where: { payrollItemId: { in: payableItemIds }, status: ExpenseStatus.APPROVED, paidAt: null },
+          data: { status: ExpenseStatus.PAID, paidAt: payDate, payoutMode: "PAYROLL", payoutRef: input.paymentRef!.trim() },
         });
       }
 
@@ -1575,7 +1580,7 @@ export async function transitionPayrollRun(
                 i.netPay
               ).toLocaleString("en-IN")}. Download your branded PDF payslip in HRM.`,
               type: "PAYSLIP_RELEASED",
-              link: "/hrm?tab=payroll",
+              link: "/account?tab=payroll",
             },
           })
         ),
@@ -1598,7 +1603,7 @@ export async function transitionPayrollRun(
   }
 
   const updated = await prisma.payrollRun.update({
-    where: { id: run.id },
+    where: { id: run.id, status: run.status, updatedAt: run.updatedAt },
     data: {
       status: targetStatus,
       ...(input.action === "MARK_REVIEWED"
@@ -1636,7 +1641,7 @@ export async function transitionPayrollRun(
                 run.totalNetPay
               ).toLocaleString("en-IN")}). Ready for Accountant confirmation & payout.`,
               type: "PAYROLL_APPROVED",
-              link: "/hrm?tab=payroll",
+              link: "/account?tab=payroll",
             },
           })
         )
@@ -1760,7 +1765,7 @@ export async function createSalaryStructure(
       where: { employeeId: input.employeeId, isCurrent: true },
       data: { isCurrent: false },
     });
-    return tx.salaryStructure.create({
+    const structure = await tx.salaryStructure.create({
       data: {
         employeeId: input.employeeId,
         effectiveFrom: new Date(`${input.effectiveFrom.slice(0, 10)}T00:00:00Z`),
@@ -1784,9 +1789,23 @@ export async function createSalaryStructure(
         templateGrade: input.templateGrade || null,
         revisionReason: input.revisionReason?.trim() || "Salary structure revision",
         notes: nextNotes,
-        createdById: actor.user.id,
+        createdById: actor.user.id !== "guest-admin" ? actor.user.id : null,
       },
     });
+    if (prev && Number(prev.grossMonthly) !== grossMonthly) {
+      await tx.employmentHistory.create({
+        data: {
+          employeeId: input.employeeId,
+          eventType: "INCREMENT",
+          effectiveDate: new Date(`${input.effectiveFrom.slice(0, 10)}T00:00:00Z`),
+          fromValue: `Gross ₹${Number(prev.grossMonthly).toLocaleString("en-IN")}`,
+          toValue: `Gross ₹${grossMonthly.toLocaleString("en-IN")}`,
+          remarks: structure.revisionReason,
+          createdById: actor.user.id !== "guest-admin" ? actor.user.id : null,
+        },
+      });
+    }
+    return structure;
   });
 
   await logAudit({
@@ -2160,6 +2179,7 @@ export async function getPayrollCostAnalyticsFeed(
           professionalTax: true,
           tds: true,
           totalDeductions: true,
+          employerCost: true,
           pfEmployerEpf: true,
           pfEmployerEps: true,
           esiEmployer: true,
@@ -2197,8 +2217,8 @@ export async function getPayrollCostAnalyticsFeed(
         totalGross: registerGross,
         totalDeductions: Number(r.totalDeductions),
         totalNetPay: registerNet,
-        totalEmployerCost: registerEmployerCost,
-        totalCtcCost: roundTwo(registerGross + registerEmployerCost),
+        totalEmployerCost: roundTwo(payrollCost(registerGross, registerEmployerCost) - registerGross),
+        totalCtcCost: payrollCost(registerGross, registerEmployerCost),
         itemsGrossSum: roundTwo(itemsGrossSum),
         items: r.items.map((it) => ({
           employeeId: it.employeeId,
@@ -2219,7 +2239,9 @@ export async function getPayrollCostAnalyticsFeed(
           ptTax: Number(it.professionalTax),
           tdsTax: Number(it.tds),
           totalDeductions: Number(it.totalDeductions),
-          employerCost: roundTwo(Number(it.pfEmployerEpf) + Number(it.pfEmployerEps) + Number(it.esiEmployer)),
+          employerCost: Number(it.employerCost) > 0
+            ? roundTwo(payrollCost(Number(it.grossEarnings), Number(it.employerCost)) - Number(it.grossEarnings))
+            : roundTwo(Number(it.pfEmployerEpf) + Number(it.pfEmployerEps) + Number(it.esiEmployer)),
           netPay: Number(it.netPay),
         })),
       };

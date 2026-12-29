@@ -1,3 +1,4 @@
+import { istDayRange } from "@/modules/hrm/attendance/admin-fields";
 import {
   AttendanceStatus,
   EmployeeGroup,
@@ -105,6 +106,20 @@ function extractClientIp(request?: Request): string | null {
   return request.headers.get("x-real-ip")?.trim() || null;
 }
 
+// Both the phone and the punch endpoint must use the same work date overnight.
+async function currentWorkDate(employeeId: string, now: Date) {
+  const today = getIstDateOnlyUtc(now);
+  const latest = await prisma.attendanceRecord.findFirst({
+    where: { employeeId, checkInAt: { gt: new Date(+now - 86400000), lte: now },
+      date: { in: [today, new Date(+today - 86400000)] } },
+    select: { date: true, checkOutAt: true, shift: { select: { startTime: true, endTime: true } } },
+    orderBy: { date: "desc" },
+  });
+  if (!latest || latest.checkOutAt || +latest.date === +today) return today;
+  if (latest.shift && latest.shift.startTime >= latest.shift.endTime) return latest.date;
+  return today;
+}
+
 export async function executePunch(
   actor: HrmActor,
   input: {
@@ -153,7 +168,7 @@ export async function executePunch(
   const settings = await getOrCreateAttendanceSettings();
   const overrides = await loadRuntimeRuleOverrides();
   const serverNow = new Date(); // Authoritative server clock
-  const todayDate = getIstDateOnlyUtc(serverNow);
+  const todayDate = await currentWorkDate(employee.id, serverNow);
   const ipAddress = extractClientIp(request);
   const effectiveShift = employee.shift ?? (await getDefaultActiveShift());
   const shiftRule = toShiftRule(effectiveShift);
@@ -191,10 +206,10 @@ export async function executePunch(
   const todaysPunches = await prisma.attendancePunch.findMany({
     where: {
       employeeId: employee.id,
-      serverTimestamp: {
-        gte: new Date(todayDate.getTime() - 12 * 3600000),
-        lte: new Date(todayDate.getTime() + 24 * 3600000),
-      },
+      OR: [
+        { attendanceRecord: { date: todayDate } },
+        { attendanceRecordId: null, serverTimestamp: istDayRange(todayDate) },
+      ],
     },
     orderBy: { serverTimestamp: "asc" },
   });
@@ -495,7 +510,7 @@ export async function executePunch(
 
   // 7. Query historical & contextual telemetry for the Flag Engine in parallel
   const since7d = new Date(serverNow.getTime() - 7 * 24 * 3600_000);
-  const istStartOfToday = todayDate;
+  const istStartOfToday = istDayRange(getIstDateOnlyUtc(serverNow)).gte;
   const nearbyMinTime = new Date(serverNow.getTime() - 10 * 60_000);
   const nearbyMaxTime = new Date(serverNow.getTime() + 10 * 60_000);
   const firstCheckInExisting = todaysPunches.find((p) => p.punchType === PunchType.CHECK_IN)?.serverTimestamp ?? null;
@@ -1069,13 +1084,14 @@ export async function listAttendanceOverview(
   }
 ) {
   const scope = employeeScopeWhere(actor);
-  const targetDate = params.date
+  let targetDate = params.date
     ? new Date(`${params.date}T00:00:00.000Z`)
     : getIstDateOnlyUtc(new Date());
 
   if (params.employeeId) {
     const allowed = await canAccessEmployeeById(actor, params.employeeId);
     if (!allowed) throw new Error("FORBIDDEN");
+    if (!params.date) targetDate = await currentWorkDate(params.employeeId, new Date());
   }
 
   const recordWhere: Prisma.AttendanceRecordWhereInput = {
@@ -1121,11 +1137,8 @@ export async function listAttendanceOverview(
       }),
       prisma.attendancePunch.findMany({
         where: {
-          serverTimestamp: {
-            gte: new Date(targetDate.getTime() - 6 * 3600000),
-            lte: new Date(targetDate.getTime() + 24 * 3600000),
-          },
-          employee: scope,
+          serverTimestamp: istDayRange(targetDate),
+          employee: recordWhere.employee,
         },
         include: {
           employee: {
@@ -1135,13 +1148,19 @@ export async function listAttendanceOverview(
         orderBy: { serverTimestamp: "desc" },
       }),
       prisma.workLocation.findMany({
+        where: isHrAdmin(actor) ? {} : {
+          OR: [{ isGlobal: true }, { assignedEmployees: { some: { employee: scope } } },
+            { employees: { some: scope } }],
+        },
         include: {
           assignedEmployees: {
+            where: { employee: scope },
             include: {
               employee: { select: { id: true, fullName: true, empCode: true } },
             },
           },
           fieldVisits: {
+            where: { employee: scope },
             include: {
               employee: { select: { id: true, fullName: true, empCode: true } },
             },
@@ -1422,6 +1441,7 @@ export async function getAttendanceAnalyticsFeed(
         workMinutes: true,
         overtimeMinutes: true,
         overtimeApproved: true,
+        overtimeRejectedAt: true,
         shiftId: true,
         shift: {
           select: {
@@ -1530,6 +1550,7 @@ export async function getAttendanceAnalyticsFeed(
         overtimeMinutes: r.overtimeMinutes,
         overtimeHours: otHours,
         overtimeApproved: r.overtimeApproved,
+        overtimeRejectedAt: r.overtimeRejectedAt,
         shiftName: r.shift?.name ?? "General",
         estimatedOtCost,
       };

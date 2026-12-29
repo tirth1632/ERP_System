@@ -12,6 +12,7 @@ import {
   requestOrProcessTravelAdvance,
   reviewExpenseClaim,
   runExpenseEscalationAndReminderSweep,
+  submitDraftExpenseClaim,
   updateExpensePolicySettings,
 } from "@/modules/hrm/services/expense-actions.service";
 
@@ -25,6 +26,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const mode = url.searchParams.get("mode");
     if (mode === "payroll-queue") {
+      if (!isHrAdmin(actor)) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
       const now = new Date();
       const month = Number(url.searchParams.get("month") || now.getMonth() + 1);
       const year = Number(url.searchParams.get("year") || now.getFullYear());
@@ -37,8 +39,9 @@ export async function GET(request: Request) {
     const statusFilter = url.searchParams.get("statusFilter") || undefined;
     const departmentId = url.searchParams.get("departmentId") || undefined;
     const categoryFilter = url.searchParams.get("categoryFilter") || undefined;
+    const employeeId = url.searchParams.get("employeeId") || undefined;
 
-    const data = await getExpensesWorkspace(actor, { month, year, statusFilter, departmentId, categoryFilter });
+    const data = await getExpensesWorkspace(actor, { month, year, statusFilter, departmentId, categoryFilter, employeeId });
     return NextResponse.json(data);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to load expenses";
@@ -76,6 +79,8 @@ export async function POST(request: Request) {
           id: body.id ? String(body.id) : undefined,
           employeeId: body.employeeId ? String(body.employeeId) : undefined,
           title: String(body.title || "Business Expense Claim"),
+          periodFrom: body.periodFrom ? String(body.periodFrom) : null,
+          periodTo: body.periodTo ? String(body.periodTo) : null,
           submit: Boolean(body.submit),
           hasWeekendWorkReason: Boolean(body.hasWeekendWorkReason),
           lines: Array.isArray(body.lines) ? (body.lines as never[]) : [],
@@ -85,12 +90,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ claim });
     }
 
+    if (action === "SUBMIT_DRAFT") {
+      const claim = await submitDraftExpenseClaim(actor, String(body.claimId || ""), request);
+      return NextResponse.json({ claim });
+    }
+
     if (action === "REVIEW_CLAIM") {
       const claim = await reviewExpenseClaim(
         actor,
         {
           claimId: String(body.claimId || ""),
-          decision: String(body.decision || "APPROVE") as "APPROVE" | "REJECT" | "SEND_BACK" | "WITHDRAW",
+          decision: String(body.decision || "") as "APPROVE" | "REJECT" | "SEND_BACK" | "WITHDRAW",
           comment: body.comment ? String(body.comment) : undefined,
           lineDecisions: Array.isArray(body.lineDecisions) ? (body.lineDecisions as never[]) : undefined,
         },
@@ -132,6 +142,7 @@ export async function POST(request: Request) {
           claimIds: Array.isArray(body.claimIds) ? (body.claimIds as string[]) : [],
           advanceIds: Array.isArray(body.advanceIds) ? (body.advanceIds as string[]) : [],
           payoutDate: String(body.payoutDate || new Date().toISOString().slice(0, 10)),
+          expectedTotal: body.expectedTotal === undefined ? undefined : Number(body.expectedTotal),
           paymentRef: String(body.paymentRef || ""),
           paymentMode: String(body.paymentMode || "BANK_BATCH") as "BANK_BATCH" | "UPI" | "NEFT",
           notes: body.notes ? String(body.notes) : undefined,

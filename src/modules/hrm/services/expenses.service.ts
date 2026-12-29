@@ -1,14 +1,14 @@
+import { hasPermission, ownershipWhereFilter } from "@/lib/rbac";
 import {
   ApprovalStatus,
   EmployeeStatus,
   ExpenseStatus,
-  HrmRole,
   PayrollRunStatus,
   Prisma,
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { roundTwo } from "@/modules/hrm/payroll/calculations";
-import { HrmActor, isAccountantOrHr, isHrAdmin, isManagerOrHr } from "@/modules/hrm/rbac";
+import { HrmActor, canProcessPayments, isAccountantOrHr, isHrAdmin, isManagerOrHr } from "@/modules/hrm/rbac";
 import {
   calculateAdvanceSettlement,
   calculateHaversineKm,
@@ -20,6 +20,7 @@ import {
   DEFAULT_VEHICLE_RATES,
   detectDuplicatesInLines,
   evaluateGradeAdjustedCategoryLimits,
+  ExpenseLineMeta,
   PolicyFlagItem,
   resolveEligiblePayrollMonthForClaim,
 } from "@/modules/hrm/expenses/calculations";
@@ -51,15 +52,19 @@ export interface ExpenseLineDraft {
   amount: number;
   gstAmount?: number;
   vendorName?: string | null;
-  description: string;
+  description?: string | null;
   paymentMode?: string;
   fieldVisitId?: string | null;
   customerId?: string | null;
+  travelAdvanceId?: string | null;
   vehicleType?: string | null;
   odometerStart?: number | null;
   odometerEnd?: number | null;
   claimedKm?: number | null;
   cityTier?: string | null;
+  noReceipt?: boolean;
+  noReceiptReason?: string | null;
+  meta?: ExpenseLineMeta | null;
   receipts?: Array<{ url: string; fileName: string; fileHash: string; mimeType?: string; size?: number }>;
 }
 
@@ -90,7 +95,7 @@ export async function evaluateClaimPolicyChecks(params: {
 
   const fieldVisitIds = params.lines.map((l) => l.fieldVisitId).filter((x): x is string => Boolean(x));
 
-  const [existingClaims, attendanceRows, leaveRows, holidays, fieldVisits] = await Promise.all([
+  const [existingClaims, hashCheckClaims, attendanceRows, leaveRows, holidays, fieldVisits] = await Promise.all([
     prisma.expenseClaim.findMany({
       where: {
         employeeId: params.employee.id,
@@ -99,6 +104,28 @@ export async function evaluateClaimPolicyChecks(params: {
         ...(params.excludeClaimId ? { id: { not: params.excludeClaimId } } : {}),
       },
       include: { lines: true },
+    }),
+    prisma.expenseClaim.findMany({
+      where: {
+        status: { notIn: [ExpenseStatus.REJECTED, ExpenseStatus.WITHDRAWN] },
+        ...(params.excludeClaimId ? { id: { not: params.excludeClaimId } } : {}),
+      },
+      select: {
+        claimNumber: true,
+        expenseDate: true,
+        amount: true,
+        employeeId: true,
+        lines: {
+          select: {
+            lineDate: true,
+            amount: true,
+            vendorName: true,
+            receiptsJson: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 400,
     }),
     prisma.attendanceRecord.findMany({
       where: { employeeId: params.employee.id, date: { gte: minDate, lte: maxDate } },
@@ -125,12 +152,12 @@ export async function evaluateClaimPolicyChecks(params: {
   const holSet = new Set(holidays.map((h) => h.date.toISOString().slice(0, 10)));
   const fvMap = new Map(fieldVisits.map((fv) => [fv.id, fv]));
 
-  const existingFlatLines = existingClaims.flatMap((c) => {
+  const existingFlatLines = hashCheckClaims.flatMap((c) => {
     if (c.lines.length > 0) {
       return c.lines.map((l) => ({
         lineDate: l.lineDate.toISOString().slice(0, 10),
         amount: Number(l.amount),
-        vendorName: l.vendorName,
+        vendorName: c.employeeId === params.employee.id ? l.vendorName : null,
         receiptHashes: Array.isArray(l.receiptsJson)
           ? (l.receiptsJson as Array<{ fileHash?: string }>).map((r) => r.fileHash || "").filter(Boolean)
           : [],
@@ -180,14 +207,32 @@ export async function evaluateClaimPolicyChecks(params: {
       });
     }
 
-    // 2. Category Limits by Grade
+    // 2. Category Limits by Grade (including same-day & monthly existing spend)
     const monthExisting = existingClaims
-      .filter((c) => c.category === line.category)
-      .reduce((s, c) => s + Number(c.amount), 0);
+      .flatMap((c) =>
+        c.lines.length > 0
+          ? c.lines.map((el) => ({ cat: el.category, amt: Number(el.amount), date: el.lineDate.toISOString().slice(0, 10) }))
+          : [{ cat: c.category, amt: Number(c.amount), date: c.expenseDate.toISOString().slice(0, 10) }]
+      )
+      .filter((el) => el.cat === line.category)
+      .reduce((s, el) => s + el.amt, 0);
+    const dayExisting = existingClaims
+      .flatMap((c) =>
+        c.lines.length > 0
+          ? c.lines.map((el) => ({ cat: el.category, amt: Number(el.amount), date: el.lineDate.toISOString().slice(0, 10) }))
+          : [{ cat: c.category, amt: Number(c.amount), date: c.expenseDate.toISOString().slice(0, 10) }]
+      )
+      .filter((el) => el.cat === line.category && el.date === lineIso)
+      .reduce((s, el) => s + el.amt, 0);
+    const sameDayInClaimPrior = params.lines
+      .slice(0, idx)
+      .filter((pl) => pl.category === line.category && pl.lineDate.slice(0, 10) === lineIso)
+      .reduce((s, pl) => s + Number(pl.amount || 0), 0);
     const lim = evaluateGradeAdjustedCategoryLimits({
       category: line.category,
       grade: params.employee.grade,
       amount: line.amount,
+      dayExistingSpent: dayExisting + sameDayInClaimPrior,
       monthExistingSpent: monthExisting,
       categoryRules,
     });
@@ -200,14 +245,21 @@ export async function evaluateClaimPolicyChecks(params: {
       });
     }
 
-    // 3. Missing Receipt Check above noReceiptLimit
+    // 3. Receipt Check vs noReceiptLimit
     const hasReceipt = (line.receipts?.length ?? 0) > 0;
     const rule = categoryRules[line.category] ?? DEFAULT_CATEGORY_RULES.OTHER;
-    if (!hasReceipt && line.amount > noReceiptLimit && line.category !== "FUEL") {
+    if (!hasReceipt && line.amount > noReceiptLimit) {
+      flags.push({
+        code: "MISSING_RECEIPT",
+        severity: "BLOCK",
+        message: `Line ${idx + 1}: Receipt is mandatory for expenses above Rs.${noReceiptLimit}.`,
+        lineIndex: idx,
+      });
+    } else if (!hasReceipt && line.amount <= noReceiptLimit && (!line.noReceiptReason || line.noReceiptReason.trim().length < 3)) {
       flags.push({
         code: "MISSING_RECEIPT",
         severity: rule.missingReceiptSeverity === "BLOCK" ? "BLOCK" : "WARN",
-        message: `Line ${idx + 1}: Receipt required for expenses above Rs.${noReceiptLimit}.`,
+        message: `Line ${idx + 1}: Provide a 'No receipt' reason for expenses up to Rs.${noReceiptLimit}.`,
         lineIndex: idx,
       });
     }
@@ -288,32 +340,47 @@ export async function evaluateClaimPolicyChecks(params: {
   return { flags, hasBlockFlags, computedGpsKmByLine, policy };
 }
 
+export function expenseCustomerScope(actor: HrmActor) {
+  return hasPermission(actor.user, "customers:read")
+    ? { deletedAt: null, ...ownershipWhereFilter(actor.user) }
+    : { id: { in: [] as string[] } };
+}
+
+export function expenseEmployeeScope(actor: HrmActor) {
+  if (isAccountantOrHr(actor)) return {};
+  const own = { id: actor.employeeId ?? "__none__" };
+  if (!actor.employeeId || !isManagerOrHr(actor)) return own;
+  return { OR: [
+    own,
+    { reportingManagerId: { in: [actor.employeeId, ...(actor.actingForHeadEmployeeIds ?? [])] } },
+    { departmentId: { in: actor.actingDepartmentIds ?? [] } },
+  ] };
+}
+
 export async function getExpensesWorkspace(
   actor: HrmActor,
-  params: { month?: number; year?: number; statusFilter?: string; departmentId?: string; categoryFilter?: string }
+  params: { month?: number; year?: number; statusFilter?: string; departmentId?: string; categoryFilter?: string; employeeId?: string }
 ) {
   const policy = await ensureExpensePolicySettings();
   const isHr = isHrAdmin(actor);
   const isAcctOrHr = isAccountantOrHr(actor);
   const isMgrOrHr = isManagerOrHr(actor);
-  const now = new Date();
+  const employeeScope = expenseEmployeeScope(actor);
+  const targetVisitEmpId = isHr && params.employeeId ? params.employeeId : actor.employeeId;
+  const now = new Date(Date.now() + 19800000);
   const month = params.month || now.getUTCMonth() + 1;
   const year = params.year || now.getUTCFullYear();
   const monthStart = new Date(Date.UTC(year, month - 1, 1));
-  const monthEnd = new Date(Date.UTC(year, month, 0));
+  const monthEnd = new Date(Date.UTC(year, month, 1));
 
   const [allEmployees, claimsRaw, advancesRaw, batches, fieldVisits, customers, departments, lockedRuns] = await Promise.all([
     prisma.employee.findMany({
-      where: { deletedAt: null, status: { not: EmployeeStatus.EXITED } },
-      include: { department: { select: { id: true, name: true } } },
+      where: { ...employeeScope, deletedAt: null, status: { not: EmployeeStatus.EXITED } },
+      select: { id: true, empCode: true, fullName: true, grade: true },
       orderBy: { empCode: "asc" },
     }),
     prisma.expenseClaim.findMany({
-      where: isAcctOrHr
-        ? {}
-        : isMgrOrHr && actor.employeeId
-        ? { OR: [{ employeeId: actor.employeeId }, { employee: { reportingManagerId: actor.employeeId } }] }
-        : { employeeId: actor.employeeId ?? "__none__" },
+      where: { employee: employeeScope, employeeId: params.employeeId || undefined },
       include: {
         employee: { select: { id: true, empCode: true, fullName: true, grade: true, departmentId: true, department: { select: { name: true } } } },
         manager: { select: { fullName: true } },
@@ -326,11 +393,7 @@ export async function getExpensesWorkspace(
       orderBy: [{ createdAt: "desc" }],
     }),
     prisma.travelAdvance.findMany({
-      where: isAcctOrHr
-        ? {}
-        : isMgrOrHr && actor.employeeId
-        ? { OR: [{ employeeId: actor.employeeId }, { employee: { reportingManagerId: actor.employeeId } }] }
-        : { employeeId: actor.employeeId ?? "__none__" },
+      where: { employee: employeeScope, employeeId: params.employeeId || undefined },
       include: {
         employee: { select: { empCode: true, fullName: true, department: { select: { name: true } } } },
         payoutBatch: { select: { batchNumber: true } },
@@ -338,19 +401,18 @@ export async function getExpensesWorkspace(
       orderBy: { createdAt: "desc" },
     }),
     isAcctOrHr ? prisma.expensePayoutBatch.findMany({ orderBy: { createdAt: "desc" }, take: 20 }) : Promise.resolve([]),
-    actor.employeeId
+    targetVisitEmpId
       ? prisma.fieldVisit.findMany({
-          where: isAcctOrHr ? {} : { employeeId: actor.employeeId },
+          where: { employeeId: targetVisitEmpId },
           orderBy: { visitDate: "desc" },
           take: 40,
-          select: { id: true, employeeId: true, visitDate: true, customerName: true, address: true, customerId: true },
+          select: { id: true, employeeId: true, visitDate: true, customerName: true, address: true, customerId: true, latitude: true, longitude: true },
         })
       : Promise.resolve([]),
     prisma.customer.findMany({
-      where: { deletedAt: null },
+      where: expenseCustomerScope(actor),
       select: { id: true, companyName: true, customerCode: true },
       orderBy: { companyName: "asc" },
-      take: 100,
     }),
     prisma.department.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }),
     prisma.payrollRun.findMany({
@@ -362,12 +424,13 @@ export async function getExpensesWorkspace(
   // Outstanding advance balance map per employee
   const advOutByEmp = new Map<string, number>();
   for (const a of advancesRaw) {
-    if (a.status === "PAID" || a.status === "APPROVED") {
+    if (a.status === "PAID") {
       const rem = Math.max(0, roundTwo(Number(a.amount) - Number(a.settledAmount) - Number(a.recoveredAmount)));
       if (rem > 0) advOutByEmp.set(a.employeeId, roundTwo((advOutByEmp.get(a.employeeId) ?? 0) + rem));
     }
   }
 
+  const customerIds = new Set(customers.map(c => c.id));
   // Enrich claims
   const claims = claimsRaw
     .filter((c) => (!params.statusFilter || params.statusFilter === "ALL" || c.status === params.statusFilter))
@@ -403,7 +466,7 @@ export async function getExpensesWorkspace(
         amount: amt,
         approvedAmount: appAmt,
         advanceAdjustedAmount: Number(c.advanceAdjustedAmount),
-        netPayableAmount: c.netPayableAmount !== null ? Number(c.netPayableAmount) : settlement.netPayableToEmployee,
+        netPayableAmount: c.netPayableAmount !== null ? Number(c.netPayableAmount) : c.payrollItemId || c.paidAt || c.reversalOfClaimId ? appAmt : settlement.netPayableToEmployee,
         description: c.description,
         receiptUrl: c.receiptUrl,
         fieldVisit: c.fieldVisit
@@ -414,7 +477,7 @@ export async function getExpensesWorkspace(
               address: c.fieldVisit.address,
             }
           : null,
-        customer: c.customer ? { id: c.customer.id, companyName: c.customer.companyName, customerCode: c.customer.customerCode } : null,
+        customer: c.customer && customerIds.has(c.customer.id) ? { id: c.customer.id, companyName: c.customer.companyName, customerCode: c.customer.customerCode } : null,
         status: c.status,
         policyFlags: flags,
         hasBlockFlags: c.hasBlockFlags,
@@ -450,7 +513,7 @@ export async function getExpensesWorkspace(
           description: l.description,
           paymentMode: l.paymentMode,
           fieldVisitId: l.fieldVisitId,
-          customerId: l.customerId,
+          customerId: l.customerId && customerIds.has(l.customerId) ? l.customerId : null,
           vehicleType: l.vehicleType,
           odometerStart: l.odometerStart !== null ? Number(l.odometerStart) : null,
           odometerEnd: l.odometerEnd !== null ? Number(l.odometerEnd) : null,
@@ -458,6 +521,9 @@ export async function getExpensesWorkspace(
           gpsRefKm: l.gpsRefKm !== null ? Number(l.gpsRefKm) : null,
           perKmRate: l.perKmRate !== null ? Number(l.perKmRate) : null,
           cityTier: l.cityTier,
+          noReceiptReason: l.noReceiptReason,
+          travelAdvanceId: l.travelAdvanceId,
+          meta: (l.metaJson ?? null) as ExpenseLineMeta | null,
           status: l.status,
           decisionReason: l.decisionReason,
           receipts: Array.isArray(l.receiptsJson) ? l.receiptsJson : [],
@@ -465,10 +531,25 @@ export async function getExpensesWorkspace(
       };
     });
 
+  // Lookup check-in coordinates for fieldVisits to surface live Haversine reference km hints
+  const fvAttRows =
+    fieldVisits.length > 0
+      ? await prisma.attendanceRecord.findMany({
+          where: {
+            employeeId: { in: Array.from(new Set(fieldVisits.map((f) => f.employeeId))) },
+            date: { in: fieldVisits.map((f) => f.visitDate) },
+          },
+          select: { employeeId: true, date: true, checkInLat: true, checkInLng: true },
+        })
+      : [];
+  const fvAttMap = new Map(
+    fvAttRows.map((a) => [`${a.employeeId}:${a.date.toISOString().slice(0, 10)}`, a])
+  );
+
   // Dashboard metrics & charts
   const paidThisMonth = claimsRaw
-    .filter((c) => c.status === ExpenseStatus.PAID && c.paidAt && c.paidAt >= monthStart && c.paidAt <= monthEnd)
-    .reduce((s, c) => s + Number(c.approvedAmount ?? c.amount), 0);
+    .filter((c) => c.status === ExpenseStatus.PAID && c.paidAt && c.paidAt >= monthStart && c.paidAt < monthEnd)
+    .reduce((s, c) => s + Number(c.netPayableAmount ?? c.approvedAmount ?? c.amount), 0);
 
   const byCatMap = new Map<string, number>();
   const byDeptMap = new Map<string, number>();
@@ -493,7 +574,7 @@ export async function getExpensesWorkspace(
   const spendByDepartment = Array.from(byDeptMap.entries()).map(([department, actual]) => ({
     department,
     actual,
-    budget: Number(deptBudgets[department] ?? 30000),
+    budget: Number(deptBudgets[department] ?? 0),
   }));
 
   const myOutstandingAdvance = actor.employeeId ? advOutByEmp.get(actor.employeeId) ?? 0 : 0;
@@ -501,15 +582,16 @@ export async function getExpensesWorkspace(
   return {
     scope: isAcctOrHr ? ("COMPANY" as const) : isMgrOrHr ? ("TEAM" as const) : ("SELF" as const),
     actorEmployeeId: actor.employeeId,
-    actorHrmRole: actor.hrmRole,
-    canApproveManager: actor.hrmRole === HrmRole.MANAGER || isHr,
-    canApproveAccounts: isAcctOrHr,
-    canEditPolicies: isHr,
+    actorHrmRole: isHr ? "HR_ADMIN" as const : actor.hrmRole,
+    readOnly: Boolean(actor.user.isViewAsPreview),
+    canApproveManager: isMgrOrHr,
+    canApproveAccounts: canProcessPayments(actor),
+    canEditPolicies: isHr && !actor.user.isViewAsPreview,
     dashboard: {
       cards: {
         pendingManager: claimsRaw.filter((c) => c.status === ExpenseStatus.PENDING_MANAGER).length,
         pendingAccounts: claimsRaw.filter((c) => c.status === ExpenseStatus.PENDING_ACCOUNTS || c.status === ExpenseStatus.PENDING_HR).length,
-        approvedAwaitingPayout: claimsRaw.filter((c) => c.status === ExpenseStatus.APPROVED && !c.paidAt).length,
+        approvedAwaitingPayout: claimsRaw.filter((c) => c.status === ExpenseStatus.APPROVED && !c.paidAt && !c.payrollItemId && !c.reversalOfClaimId).length,
         paidThisMonth: roundTwo(paidThisMonth),
         policyViolationsFlagged: claimsRaw.filter((c) => Array.isArray(c.policyFlagsJson) && (c.policyFlagsJson as unknown[]).length > 0).length,
       },
@@ -534,7 +616,7 @@ export async function getExpensesWorkspace(
         amount: Number(a.amount),
         settledAmount: Number(a.settledAmount),
         recoveredAmount: Number(a.recoveredAmount),
-        remainingAmount: rem,
+        remainingAmount: a.status === ExpenseStatus.PAID ? rem : 0,
         purpose: a.purpose,
         expectedFromDate: a.expectedFromDate.toISOString().slice(0, 10),
         expectedToDate: a.expectedToDate.toISOString().slice(0, 10),
@@ -558,14 +640,37 @@ export async function getExpensesWorkspace(
     masters: {
       employees: allEmployees.map((e) => ({ id: e.id, empCode: e.empCode, fullName: e.fullName, grade: e.grade || "L3" })),
       departments: departments.map((d) => ({ id: d.id, name: d.name })),
-      fieldVisits: fieldVisits.map((fv) => ({
-        id: fv.id,
-        employeeId: fv.employeeId,
-        visitDate: fv.visitDate.toISOString().slice(0, 10),
-        customerName: fv.customerName,
-        address: fv.address,
-        customerId: fv.customerId,
-      })),
+      fieldVisits: fieldVisits.map((fv) => {
+        const visitDateIso = fv.visitDate.toISOString().slice(0, 10);
+        const attRow = fvAttMap.get(`${fv.employeeId}:${visitDateIso}`);
+        const gpsRefKm =
+          fv.latitude !== null &&
+          fv.longitude !== null &&
+          attRow?.checkInLat !== null &&
+          attRow?.checkInLat !== undefined &&
+          attRow?.checkInLng !== null &&
+          attRow?.checkInLng !== undefined
+            ? roundTwo(
+                calculateHaversineKm(
+                  Number(attRow.checkInLat),
+                  Number(attRow.checkInLng),
+                  Number(fv.latitude),
+                  Number(fv.longitude)
+                ) * 2
+              )
+            : null;
+        return {
+          id: fv.id,
+          employeeId: fv.employeeId,
+          visitDate: visitDateIso,
+          customerName: fv.customerName,
+          address: fv.address,
+          customerId: fv.customerId && customerIds.has(fv.customerId) ? fv.customerId : null,
+          latitude: fv.latitude !== null ? Number(fv.latitude) : null,
+          longitude: fv.longitude !== null ? Number(fv.longitude) : null,
+          gpsRefKm,
+        };
+      }),
       customers,
     },
     policy: {
@@ -660,11 +765,11 @@ export async function getUnsettledTravelAdvancesForPayroll(employeeIds?: string[
 /**
  * Clean read interface for Phase 5 HR Analytics & Reports (Expenses spend, ageing, flags, advances, budget vs actual).
  */
-export async function getExpensesAnalyticsFeed(actor: HrmActor, params: { from: Date; to: Date }) {
+export async function getExpensesAnalyticsFeed(actor: HrmActor, params: { from: Date; to: Date; employees?: Set<string> }) {
   const ws = await getExpensesWorkspace(actor, {});
   const fromIso = params.from.toISOString().slice(0, 10);
   const toIso = params.to.toISOString().slice(0, 10);
-  const claims = ws.claims.filter((c) => c.expenseDate >= fromIso && c.expenseDate <= toIso);
+  const claims = ws.claims.filter((c) => (!params.employees || params.employees.has(c.employeeId)) && c.expenseDate >= fromIso && c.expenseDate <= toIso);
   const nowMs = Date.now();
 
   const ageingBuckets = { "0-7d": 0, "8-15d": 0, "16-30d": 0, "30d+": 0 };
@@ -676,6 +781,14 @@ export async function getExpensesAnalyticsFeed(actor: HrmActor, params: { from: 
     else ageingBuckets["30d+"] += c.amount;
   }
 
+  const paidAdvances = ws.advances.filter(a => a.status === "PAID" && (!params.employees || params.employees.has(a.employeeId)));
+  const byCategory = new Map<string, number>();
+  const byDepartment = new Map<string, number>();
+  for (const c of claims) {
+    if (c.status !== "PAID" && c.status !== "APPROVED") continue;
+    byCategory.set(c.category, roundTwo((byCategory.get(c.category) ?? 0) + c.approvedAmount));
+    byDepartment.set(c.departmentName, roundTwo((byDepartment.get(c.departmentName) ?? 0) + c.approvedAmount));
+  }
   return {
     claims: claims.map((c) => ({
       claimNumber: c.claimNumber,
@@ -691,16 +804,16 @@ export async function getExpensesAnalyticsFeed(actor: HrmActor, params: { from: 
       status: c.status,
       flagCount: c.policyFlags.length,
     })),
-    spendByCategory: ws.dashboard.spendByCategory,
-    spendByDepartment: ws.dashboard.spendByDepartment,
-    budgetVsActual: Object.entries(ws.policy.departmentBudgets ?? {}).map(([department, budget]) => ({
+    spendByCategory: Array.from(byCategory, ([category, amount]) => ({ category, amount })),
+    spendByDepartment: Array.from(byDepartment, ([department, actual]) => ({ department, actual, budget: ws.policy.departmentBudgets[department] ?? 0 })),
+    budgetVsActual: Array.from(new Set([...byDepartment.keys(), ...Object.keys(ws.policy.departmentBudgets ?? {})]), department => ({
       department,
-      budget: Number(budget ?? 0),
-      actual: ws.dashboard.spendByDepartment.find((d) => d.department === department)?.actual ?? 0,
+      budget: Number(ws.policy.departmentBudgets[department] ?? 0),
+      actual: byDepartment.get(department) ?? 0,
     })),
     ageingBuckets: Object.entries(ageingBuckets).map(([bucket, amount]) => ({ bucket, amount: roundTwo(amount) })),
-    outstandingAdvancesTotal: roundTwo(ws.advances.reduce((s, a) => s + a.remainingAmount, 0)),
-    outstandingAdvancesCount: ws.advances.filter((a) => a.remainingAmount > 0).length,
+    outstandingAdvancesTotal: roundTwo(paidAdvances.reduce((s, a) => s + a.remainingAmount, 0)),
+    outstandingAdvancesCount: paidAdvances.filter((a) => a.remainingAmount > 0).length,
     flaggedCount: claims.filter((c) => c.policyFlags.length > 0).length,
     reducedOrRejectedCount: claims.filter((c) => c.status === "REJECTED" || (c.approvedAmount > 0 && c.approvedAmount < c.amount)).length,
   };

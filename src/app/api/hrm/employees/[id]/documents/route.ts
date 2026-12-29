@@ -1,4 +1,4 @@
-import { DocumentCategory } from "@prisma/client";
+import { DocRequestStatus, DocumentCategory } from "@prisma/client";
 import path from "path";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -31,6 +31,7 @@ export async function POST(
   const file = formData.get("file");
   const category = String(formData.get("category") || "OTHER") as DocumentCategory;
   const title = String(formData.get("title") || "");
+  const requestId = formData.get("requestId") ? String(formData.get("requestId")) : null;
 
   const meta = uploadDocMetaSchema.safeParse({ category, title });
   if (!meta.success) {
@@ -51,6 +52,12 @@ export async function POST(
     );
   }
 
+  const matchingReq = requestId ? await prisma.employeeDocumentRequest.findFirst({
+    where: { id: requestId, employeeId, category: meta.data.category, status: { in: ["PENDING","REJECTED"] } },
+  }) : null;
+  if (requestId && !matchingReq) {
+    return NextResponse.json({ error: "Choose a pending request with the same document category" }, { status: 409 });
+  }
   const storage = getStorageProvider();
   const stored = await storage.save(
     `hrm/employees/${employeeId}`,
@@ -67,7 +74,47 @@ export async function POST(
       fileName: file.name,
       mimeType: file.type || null,
       fileSize: stored.size,
-      uploadedById: actor.user.id,
+      uploadedById: actor.user.id !== "guest-admin" ? actor.user.id : null,
+    },
+  });
+
+  const now = new Date();
+  if (matchingReq) {
+    await prisma.employeeDocumentRequest.update({
+      where: { id: matchingReq.id, status: matchingReq.status, updatedAt: matchingReq.updatedAt },
+      data: {
+        status: DocRequestStatus.SUBMITTED,
+        reviewReason: null, expiresOn: null, remindedAt: null,
+        fulfilledDocId: doc.id,
+        fulfilledAt: now,
+      },
+    });
+    if (matchingReq.requestedById && matchingReq.requestedById !== actor.user.id) {
+      const empInfo = await prisma.employee.findUnique({
+        where: { id: employeeId },
+        select: { fullName: true },
+      });
+      await prisma.notification.create({
+        data: {
+          userId: matchingReq.requestedById,
+          title: `Requested Document Uploaded: ${doc.title}`,
+          message: `${empInfo?.fullName ?? "Employee"} uploaded "${doc.fileName}" for "${matchingReq.title}".`,
+          type: "HRM_DOC_SUBMITTED",
+          link: `/hrm/employees/${employeeId}`,
+        },
+      });
+    }
+  }
+
+  await prisma.employmentHistory.create({
+    data: {
+      employeeId,
+      eventType: "ROLE_CHANGE",
+      effectiveDate: new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())),
+      fromValue: null,
+      toValue: `${doc.title} (${doc.category})`,
+      remarks: `[Document] Uploaded ${doc.fileName} by ${actor.user.name || actor.user.email || "User"}`,
+      createdById: actor.user.id !== "guest-admin" ? actor.user.id : null,
     },
   });
 
@@ -108,6 +155,9 @@ export async function DELETE(
     return NextResponse.json({ error: "Document not found" }, { status: 404 });
   }
 
+  if (await prisma.employeeDocumentRequest.count({ where: { fulfilledDocId: docId, status: { in: ["SUBMITTED","VERIFIED"] } } })) {
+    return NextResponse.json({ error: "Cancel or return this request before deleting its file" }, { status: 409 });
+  }
   const storageKey = doc.fileUrl.replace(/^\/api\/files\//, "");
   await getStorageProvider().remove(storageKey);
   await prisma.employeeDocument.delete({ where: { id: docId } });

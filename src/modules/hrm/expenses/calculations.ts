@@ -290,6 +290,7 @@ export function detectDuplicatesInLines(params: {
 }): PolicyFlagItem[] {
   const flags: PolicyFlagItem[] = [];
   const normVendor = (v: string | null | undefined) => (v || "").trim().toLowerCase();
+  const seenBatchHashes = new Map<string, number>();
 
   params.newLines.forEach((nl, idx) => {
     // Exact amount + date + vendor match against existing submitted/approved/paid lines
@@ -310,22 +311,511 @@ export function detectDuplicatesInLines(params: {
       }
     }
 
-    // Receipt file SHA-256 hash match
+    // Receipt file SHA-256 hash match across existing claims (BLOCK) or within same claim (BLOCK)
     for (const h of nl.receiptHashes) {
       const dupHash = params.existingLines.find((el) => el.receiptHashes.includes(h));
       if (dupHash) {
         flags.push({
           code: "DUPLICATE_RECEIPT_HASH",
-          severity: "WARN",
-          message: `Line ${idx + 1}: Receipt file matches an already-submitted receipt in ${dupHash.claimNumber}.`,
+          severity: "BLOCK",
+          message: `Line ${idx + 1}: Receipt file was already used in ${dupHash.claimNumber}. Reusing receipts is blocked.`,
           lineIndex: idx,
         });
         break;
       }
+      const prevLineIdx = seenBatchHashes.get(h);
+      if (prevLineIdx !== undefined && prevLineIdx !== idx) {
+        flags.push({
+          code: "DUPLICATE_RECEIPT_HASH",
+          severity: "BLOCK",
+          message: `Line ${idx + 1}: Same receipt file is already attached on Line ${prevLineIdx + 1}.`,
+          lineIndex: idx,
+        });
+        break;
+      }
+      seenBatchHashes.set(h, idx);
     }
   });
 
   return flags;
+}
+
+export interface ExpenseLineMeta {
+  // Fuel / Vehicle mileage
+  startPlace?: string;
+  endPlace?: string;
+  // Bus / Train / Taxi (TRAVEL)
+  travelMode?: string;
+  from?: string;
+  to?: string;
+  bookingRef?: string;
+  // Lodging
+  hotelName?: string;
+  city?: string;
+  checkInDate?: string;
+  checkOutDate?: string;
+  nights?: number;
+  perNightAmount?: number;
+  // Food
+  peopleCount?: number;
+  // Client Meeting
+  purpose?: string;
+  attendees?: string;
+  // Courier / Postage
+  destination?: string;
+  consignmentNumber?: string;
+  // Sample / Demo Material
+  product?: string;
+  // Parking / Toll
+  routeOrLocation?: string;
+  // Other
+  explanation?: string;
+}
+
+export function calculateLodgingBreakdown(params: {
+  checkInDate?: string | null;
+  checkOutDate?: string | null;
+  totalAmount: number;
+}): { validDates: boolean; nights: number; perNightAmount: number } {
+  if (!params.checkInDate || !params.checkOutDate) {
+    return { validDates: false, nights: 0, perNightAmount: 0 };
+  }
+  const inTime = Date.parse(`${params.checkInDate.slice(0, 10)}T00:00:00Z`);
+  const outTime = Date.parse(`${params.checkOutDate.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(inTime) || Number.isNaN(outTime) || outTime <= inTime) {
+    return { validDates: false, nights: 0, perNightAmount: 0 };
+  }
+  const nights = Math.max(1, Math.round((outTime - inTime) / 86_400_000));
+  const amt = Math.max(0, Number(params.totalAmount || 0));
+  return {
+    validDates: true,
+    nights,
+    perNightAmount: amt > 0 ? roundTwo(amt / nights) : 0,
+  };
+}
+
+export interface ValidationIssue {
+  lineIndex: number;
+  field?: string;
+  severity: "ERROR" | "WARN";
+  code: string;
+  message: string;
+}
+
+export function validateExpenseSubmissionDraft(params: {
+  title: string;
+  periodFrom?: string | null;
+  periodTo?: string | null;
+  employeeGrade?: string | null;
+  lines: Array<{
+    lineDate: string;
+    category: string;
+    amount: number;
+    gstAmount?: number;
+    vendorName?: string | null;
+    description?: string | null;
+    paymentMode?: string;
+    fieldVisitId?: string | null;
+    customerId?: string | null;
+    travelAdvanceId?: string | null;
+    vehicleType?: string | null;
+    odometerStart?: number | null;
+    odometerEnd?: number | null;
+    claimedKm?: number | null;
+    noReceipt?: boolean;
+    noReceiptReason?: string | null;
+    receipts?: Array<{ fileHash: string; fileName?: string }>;
+    meta?: ExpenseLineMeta | null;
+  }>;
+  policy: {
+    noReceiptLimit: number;
+    claimWindowDays: number;
+    distanceMismatchPercent: number;
+    categoryRules?: Record<string, CategoryPolicyRule>;
+  };
+  existingLines?: Array<{
+    lineDate: string;
+    amount: number;
+    vendorName: string | null;
+    category?: string;
+    receiptHashes: string[];
+    claimNumber: string;
+  }>;
+  fieldVisitGpsMap?: Record<string, number>;
+  referenceNow?: Date;
+}): {
+  valid: boolean;
+  headerErrors: string[];
+  lineIssues: ValidationIssue[];
+  blockingIssuesCount: number;
+  warningCount: number;
+} {
+  const headerErrors: string[] = [];
+  const lineIssues: ValidationIssue[] = [];
+  const now = params.referenceNow ?? new Date();
+  const categoryRules = params.policy.categoryRules ?? DEFAULT_CATEGORY_RULES;
+
+  if (!params.title || !params.title.trim()) {
+    headerErrors.push("Claim title is required.");
+  }
+  if (params.periodFrom && params.periodTo && params.periodFrom > params.periodTo) {
+    headerErrors.push("Claim period 'To' date cannot be earlier than 'From' date.");
+  }
+  if (!params.lines || params.lines.length === 0) {
+    headerErrors.push("At least one expense line item is required.");
+  }
+
+  const existingLines = params.existingLines ?? [];
+
+  // Duplicate checks (hash = BLOCK/ERROR, tuple = WARN)
+  const dupFlags = detectDuplicatesInLines({
+    newLines: (params.lines || []).map((l) => ({
+      lineDate: (l.lineDate || "").slice(0, 10),
+      amount: Number(l.amount || 0),
+      vendorName: l.vendorName ?? null,
+      receiptHashes: (l.receipts ?? []).map((r) => r.fileHash).filter(Boolean),
+    })),
+    existingLines,
+  });
+  for (const df of dupFlags) {
+    lineIssues.push({
+      lineIndex: df.lineIndex ?? 0,
+      field: df.code === "DUPLICATE_RECEIPT_HASH" ? "receipts" : undefined,
+      severity: df.severity === "BLOCK" ? "ERROR" : "WARN",
+      code: df.code,
+      message: df.message,
+    });
+  }
+
+  (params.lines || []).forEach((line, idx) => {
+    const lineIso = (line.lineDate || "").slice(0, 10);
+    const meta = line.meta ?? {};
+    const amt = Number(line.amount);
+
+    if (!lineIso || Number.isNaN(Date.parse(`${lineIso}T00:00:00Z`))) {
+      lineIssues.push({
+        lineIndex: idx,
+        field: "lineDate",
+        severity: "ERROR",
+        code: "REQUIRED_DATE",
+        message: `Line ${idx + 1}: Valid expense date is required.`,
+      });
+    } else {
+      const win = checkClaimDateWindow({
+        expenseDate: new Date(`${lineIso}T00:00:00Z`),
+        referenceNow: now,
+        windowDays: params.policy.claimWindowDays,
+      });
+      if (!win.valid) {
+        lineIssues.push({
+          lineIndex: idx,
+          field: "lineDate",
+          severity: win.reason === "FUTURE_DATE" ? "ERROR" : "ERROR",
+          code: win.reason || "OUTSIDE_WINDOW",
+          message:
+            win.reason === "FUTURE_DATE"
+              ? `Line ${idx + 1}: Expense date cannot be in the future.`
+              : `Line ${idx + 1}: Date is ${win.daysAgo} days old, outside the ${params.policy.claimWindowDays}-day claim window.`,
+        });
+      }
+    }
+
+    if (!line.category) {
+      lineIssues.push({
+        lineIndex: idx,
+        field: "category",
+        severity: "ERROR",
+        code: "REQUIRED_CATEGORY",
+        message: `Line ${idx + 1}: Category is required.`,
+      });
+    }
+
+    const hasValidDecimals =
+      Number.isFinite(amt) && amt > 0 && Math.abs(Math.round(amt * 100) - amt * 100) < 1e-6;
+    if (!hasValidDecimals) {
+      lineIssues.push({
+        lineIndex: idx,
+        field: "amount",
+        severity: "ERROR",
+        code: "INVALID_AMOUNT",
+        message: `Line ${idx + 1}: Enter a valid amount greater than 0 (up to 2 decimal places).`,
+      });
+    }
+
+    if (line.gstAmount !== undefined && Number(line.gstAmount) < 0) {
+      lineIssues.push({
+        lineIndex: idx,
+        field: "gstAmount",
+        severity: "ERROR",
+        code: "INVALID_GST",
+        message: `Line ${idx + 1}: GST amount cannot be negative.`,
+      });
+    }
+
+    // Receipt check vs no-receipt limit
+    const receiptCount = line.receipts?.length ?? 0;
+    if (receiptCount === 0 && Number.isFinite(amt) && amt > 0) {
+      if (amt > params.policy.noReceiptLimit) {
+        lineIssues.push({
+          lineIndex: idx,
+          field: "receipts",
+          severity: "ERROR",
+          code: "MISSING_RECEIPT",
+          message: `Line ${idx + 1}: Receipt upload is mandatory above Rs.${params.policy.noReceiptLimit}.`,
+        });
+      } else if (!line.noReceipt || !line.noReceiptReason || line.noReceiptReason.trim().length < 3) {
+        lineIssues.push({
+          lineIndex: idx,
+          field: "noReceiptReason",
+          severity: "ERROR",
+          code: "NO_RECEIPT_REASON_REQUIRED",
+          message: `Line ${idx + 1}: Attach a receipt or mark 'No receipt' with a brief reason (up to Rs.${params.policy.noReceiptLimit}).`,
+        });
+      }
+    }
+
+    // Category-conditional required fields
+    switch (line.category) {
+      case "FUEL": {
+        if (!line.vehicleType) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "vehicleType",
+            severity: "ERROR",
+            code: "FUEL_VEHICLE_REQUIRED",
+            message: `Line ${idx + 1} (Fuel): Select vehicle type (Bike or Car).`,
+          });
+        }
+        const odoValid =
+          line.odometerStart !== null &&
+          line.odometerStart !== undefined &&
+          line.odometerEnd !== null &&
+          line.odometerEnd !== undefined &&
+          Number(line.odometerEnd) > Number(line.odometerStart);
+        const placesValid = Boolean(meta.startPlace?.trim() && meta.endPlace?.trim());
+        const dist = odoValid
+          ? Number(line.odometerEnd) - Number(line.odometerStart)
+          : Number(line.claimedKm || 0);
+        if (!odoValid && !placesValid) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "startPlace",
+            severity: "ERROR",
+            code: "FUEL_ROUTE_OR_ODO_REQUIRED",
+            message: `Line ${idx + 1} (Fuel): Enter start & end odometer readings or start & end place.`,
+          });
+        }
+        if (!(dist > 0)) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "claimedKm",
+            severity: "ERROR",
+            code: "FUEL_DISTANCE_REQUIRED",
+            message: `Line ${idx + 1} (Fuel): Distance (km) must be greater than 0.`,
+          });
+        }
+        const gpsKm = line.fieldVisitId ? params.fieldVisitGpsMap?.[line.fieldVisitId] : undefined;
+        if (gpsKm && dist > 0) {
+          const mm = checkDistanceMismatch({
+            claimedKm: dist,
+            gpsRefKm: gpsKm,
+            thresholdPercent: params.policy.distanceMismatchPercent,
+          });
+          if (mm.flagged) {
+            lineIssues.push({
+              lineIndex: idx,
+              field: "claimedKm",
+              severity: "WARN",
+              code: "DISTANCE_MISMATCH",
+              message: `Line ${idx + 1}: Claimed ${roundTwo(dist)} km exceeds GPS reference (${gpsKm} km) by ${mm.excessPercent}%.`,
+            });
+          }
+        }
+        break;
+      }
+      case "TRAVEL": {
+        if (!meta.from?.trim() || !meta.to?.trim()) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "from",
+            severity: "ERROR",
+            code: "TRAVEL_ROUTE_REQUIRED",
+            message: `Line ${idx + 1} (Travel): Enter 'From' and 'To' locations.`,
+          });
+        }
+        if (!meta.bookingRef?.trim()) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "bookingRef",
+            severity: "ERROR",
+            code: "TRAVEL_BOOKING_REF_REQUIRED",
+            message: `Line ${idx + 1} (Travel): Enter ticket or booking reference.`,
+          });
+        }
+        break;
+      }
+      case "LODGING": {
+        if (!meta.hotelName?.trim() || !meta.city?.trim()) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "hotelName",
+            severity: "ERROR",
+            code: "LODGING_HOTEL_CITY_REQUIRED",
+            message: `Line ${idx + 1} (Lodging): Hotel name and city are required.`,
+          });
+        }
+        const lb = calculateLodgingBreakdown({
+          checkInDate: meta.checkInDate,
+          checkOutDate: meta.checkOutDate,
+          totalAmount: Number.isFinite(amt) ? amt : 0,
+        });
+        if (!lb.validDates) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "checkOutDate",
+            severity: "ERROR",
+            code: "LODGING_DATES_REQUIRED",
+            message: `Line ${idx + 1} (Lodging): Valid check-in and check-out dates (at least 1 night) are required.`,
+          });
+        }
+        break;
+      }
+      case "FOOD": {
+        if (!meta.peopleCount || Number(meta.peopleCount) < 1) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "peopleCount",
+            severity: "ERROR",
+            code: "FOOD_PEOPLE_REQUIRED",
+            message: `Line ${idx + 1} (Food): Number of people (1 or more) is required.`,
+          });
+        }
+        break;
+      }
+      case "CLIENT_MEETING": {
+        if (!line.customerId) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "customerId",
+            severity: "ERROR",
+            code: "MEETING_CUSTOMER_REQUIRED",
+            message: `Line ${idx + 1} (Client Meeting): Select a CRM customer.`,
+          });
+        }
+        if (!meta.purpose?.trim() || !meta.attendees?.trim()) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "purpose",
+            severity: "ERROR",
+            code: "MEETING_DETAILS_REQUIRED",
+            message: `Line ${idx + 1} (Client Meeting): Purpose and attendees are required.`,
+          });
+        }
+        break;
+      }
+      case "COURIER_POSTAGE": {
+        if (!meta.destination?.trim() || !meta.consignmentNumber?.trim()) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "destination",
+            severity: "ERROR",
+            code: "COURIER_DETAILS_REQUIRED",
+            message: `Line ${idx + 1} (Courier/Postage): Destination and consignment number are required.`,
+          });
+        }
+        break;
+      }
+      case "SAMPLE_MATERIAL": {
+        if (!line.customerId || !meta.product?.trim()) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "product",
+            severity: "ERROR",
+            code: "SAMPLE_DETAILS_REQUIRED",
+            message: `Line ${idx + 1} (Sample/Demo): CRM customer and product are required.`,
+          });
+        }
+        break;
+      }
+      case "PARKING_TOLL": {
+        if (!meta.routeOrLocation?.trim()) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "routeOrLocation",
+            severity: "ERROR",
+            code: "TOLL_LOCATION_REQUIRED",
+            message: `Line ${idx + 1} (Parking/Toll): Route or location is required.`,
+          });
+        }
+        break;
+      }
+      case "OTHER": {
+        if (!meta.explanation || meta.explanation.trim().length < 10) {
+          lineIssues.push({
+            lineIndex: idx,
+            field: "explanation",
+            severity: "ERROR",
+            code: "OTHER_EXPLANATION_REQUIRED",
+            message: `Line ${idx + 1} (Other): Provide an explanation of at least 10 characters.`,
+          });
+        }
+        break;
+      }
+    }
+
+    // Policy category limit check by grade (per day, per claim, per month)
+    if (line.category && Number.isFinite(amt) && amt > 0) {
+      const sameDayPrior = (params.lines || [])
+        .slice(0, idx)
+        .filter((p) => p.category === line.category && (p.lineDate || "").slice(0, 10) === lineIso)
+        .reduce((s, p) => s + Number(p.amount || 0), 0);
+      const existingSameDay = existingLines
+        .filter((el) => el.lineDate === lineIso && (!el.category || el.category === line.category))
+        .reduce((s, el) => s + el.amount, 0);
+      const monthExisting = existingLines
+        .filter((el) => (!el.category || el.category === line.category) && el.lineDate.slice(0, 7) === lineIso.slice(0, 7))
+        .reduce((s, el) => s + el.amount, 0);
+      const sameMonthBatchPrior = (params.lines || [])
+        .slice(0, idx)
+        .filter((p) => p.category === line.category && (p.lineDate || "").slice(0, 7) === lineIso.slice(0, 7))
+        .reduce((s, p) => s + Number(p.amount || 0), 0);
+
+      const lim = evaluateGradeAdjustedCategoryLimits({
+        category: line.category,
+        grade: params.employeeGrade ?? "L3",
+        amount: amt,
+        dayExistingSpent: sameDayPrior + existingSameDay,
+        monthExistingSpent: monthExisting + sameMonthBatchPrior,
+        categoryRules,
+      });
+
+      if (lim.overPerClaim || lim.overPerDay || lim.overPerMonth) {
+        const exceededLabel = lim.overPerClaim
+          ? `per-claim limit Rs.${lim.perClaimLimit}`
+          : lim.overPerDay
+          ? `per-day limit Rs.${lim.perDayLimit}`
+          : `monthly limit Rs.${lim.perMonthLimit}`;
+        lineIssues.push({
+          lineIndex: idx,
+          field: "amount",
+          severity: lim.severity === "BLOCK" ? "ERROR" : "WARN",
+          code: "OVER_CATEGORY_LIMIT",
+          message: `Line ${idx + 1} (${line.category}): Exceeds Grade ${params.employeeGrade || "L3"} ${exceededLabel}.`,
+        });
+      }
+    }
+  });
+
+  const blockingIssuesCount = headerErrors.length + lineIssues.filter((i) => i.severity === "ERROR").length;
+  const warningCount = lineIssues.filter((i) => i.severity === "WARN").length;
+
+  return {
+    valid: blockingIssuesCount === 0,
+    headerErrors,
+    lineIssues,
+    blockingIssuesCount,
+    warningCount,
+  };
 }
 
 export function computeApprovedClaimTotals(
@@ -409,6 +899,7 @@ export function canActorApproveExpense(params: {
   actorEmployeeId: string | null;
   claimEmployeeId: string;
   actorHrmRole: string;
+  isActingHead?: boolean;
   claimStatus: string;
   requiresStage3Hr: boolean;
 }): { allowed: boolean; nextStatus: string | null; reason?: string } {
@@ -417,7 +908,11 @@ export function canActorApproveExpense(params: {
   }
 
   if (params.claimStatus === "PENDING_MANAGER") {
-    if (params.actorHrmRole !== "MANAGER" && params.actorHrmRole !== "HR_ADMIN") {
+    if (
+      params.actorHrmRole !== "MANAGER" &&
+      params.actorHrmRole !== "HR_ADMIN" &&
+      !params.isActingHead
+    ) {
       return { allowed: false, nextStatus: null, reason: "Stage 1 requires Reporting Manager or HR Admin." };
     }
     return { allowed: true, nextStatus: "PENDING_ACCOUNTS" };

@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useMemo, useState } from "react";
+import { useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -172,9 +173,11 @@ function typeLabel(val: string) {
 }
 
 export function RegularizationsTab({
+  employees,
   departments = [],
   onUpdated,
 }: {
+  employees: Array<{ id: string; fullName: string; empCode: string }>;
   departments?: Array<{ id: string; name: string }>;
   onUpdated?: () => void;
 }) {
@@ -216,32 +219,49 @@ export function RegularizationsTab({
     [statusFilter, fromDate, toDate, employeeFilter, departmentFilter, typeFilter]
   );
 
-  const loadRegularizations = useCallback(async () => {
-    setLoading(true);
+  const requestSeq = useRef(0);
+  const loadRegularizations = useCallback(async (background = false) => {
+    const seq = ++requestSeq.current;
+    if (!background) setLoading(true);
     try {
+      if (!background) setSelectedIds([]);
+      if (fromDate && toDate && fromDate > toDate) {
+        setData(null);
+        setDetailRow(null);
+        return;
+      }
       const qs = buildQueryString(true);
       const res = await fetch(`/api/hrm/attendance/regularizations?${qs}`, {
         cache: "no-store",
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        if (seq !== requestSeq.current) return;
+        setData(null); setDetailRow(null);
         toast.error(err.error || "Failed to load regularization requests");
         return;
       }
       const payload: RegularizationApiResponse = await res.json();
+      if (seq !== requestSeq.current) return;
       setData(payload);
-      setSelectedIds([]);
+      setSelectedIds(ids => ids.filter(id => payload.regularizations.some(row =>
+        row.id === id && row.status === "PENDING" && row.canApproveThisRow)));
       setDetailRow((prev) =>
         prev ? payload.regularizations.find((r) => r.id === prev.id) ?? null : null
       );
+    } catch {
+      if (seq !== requestSeq.current) return;
+      setData(null); setDetailRow(null);
+      toast.error("Unable to load attendance corrections");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  }, [buildQueryString]);
+  }, [buildQueryString, fromDate, toDate]);
 
   useEffect(() => {
     loadRegularizations();
   }, [loadRegularizations]);
+  useHrmLiveRefresh(() => loadRegularizations(true));
 
   const rows = useMemo(() => data?.regularizations ?? [], [data]);
   const approvableRows = useMemo(
@@ -251,6 +271,9 @@ export function RegularizationsTab({
 
   const uniqueEmployees = useMemo(() => {
     const map = new Map<string, { id: string; label: string }>();
+    for (const employee of employees) {
+      map.set(employee.id, { id: employee.id, label: employee.fullName + " (" + employee.empCode + ")" });
+    }
     for (const r of rows) {
       map.set(r.employee.id, {
         id: r.employee.id,
@@ -258,7 +281,7 @@ export function RegularizationsTab({
       });
     }
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
-  }, [rows]);
+  }, [rows, employees]);
 
   function toggleRow(id: string) {
     setSelectedIds((prev) =>
@@ -504,7 +527,7 @@ export function RegularizationsTab({
             <div className="space-y-1">
               <Label className="text-[11px]">Status</Label>
               <Select
-                value={statusFilter}
+                aria-label="Correction status" value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
               >
                 <option value="ALL">All Statuses</option>
@@ -518,7 +541,7 @@ export function RegularizationsTab({
             <div className="space-y-1">
               <Label className="text-[11px]">Request Type</Label>
               <Select
-                value={typeFilter}
+                aria-label="Correction type" value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
               >
                 <option value="ALL">All Types</option>
@@ -533,7 +556,7 @@ export function RegularizationsTab({
             <div className="space-y-1">
               <Label className="text-[11px]">Employee</Label>
               <Select
-                value={employeeFilter}
+                aria-label="Correction employee" value={employeeFilter}
                 onChange={(e) => setEmployeeFilter(e.target.value)}
               >
                 <option value="ALL">All Employees</option>
@@ -548,7 +571,7 @@ export function RegularizationsTab({
             <div className="space-y-1">
               <Label className="text-[11px]">Department</Label>
               <Select
-                value={departmentFilter}
+                aria-label="Correction department" value={departmentFilter}
                 onChange={(e) => setDepartmentFilter(e.target.value)}
               >
                 <option value="ALL">All Departments</option>
@@ -564,7 +587,7 @@ export function RegularizationsTab({
               <Label className="text-[11px]">From Date</Label>
               <Input
                 type="date"
-                value={fromDate}
+                aria-label="From date" value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
               />
             </div>
@@ -573,12 +596,13 @@ export function RegularizationsTab({
               <Label className="text-[11px]">To Date</Label>
               <Input
                 type="date"
-                value={toDate}
+                aria-label="To date" value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
               />
             </div>
           </div>
 
+          {fromDate && toDate && fromDate > toDate && <p role="alert" className="text-sm text-red-700">From date must be on or before the to date.</p>}
           {viewMode === "queue" ? (
             <>
               {/* Bulk Action Bar */}

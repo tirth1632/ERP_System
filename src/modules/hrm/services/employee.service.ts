@@ -1,10 +1,10 @@
+import { getIstDateOnlyUtc } from "./shift-attendance.service";
 import {
   AttendanceStatus,
   EmployeeGroup,
   EmployeeStatus,
   EmploymentEventType,
   EmploymentType,
-  ExpenseStatus,
   ApprovalStatus,
   LeaveType,
   Prisma,
@@ -12,9 +12,15 @@ import {
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
 import { deleteBiometricsOnExit } from "@/modules/hrm/services/face.service";
-import { calculateProRataQuota } from "@/modules/hrm/leave/rules";
+import {
+  calculateMonthlyQuotaAllocation,
+  getFyBounds,
+  getLeaveMonthKeyForDate,
+  roundTwo,
+} from "@/modules/hrm/leave/rules";
 import {
   canAccessEmployeeById,
+  canViewEmployeeCompensation,
   canViewUnmaskedAadhaar,
   canViewUnmaskedBank,
   employeeScopeWhere,
@@ -22,6 +28,7 @@ import {
   isHrAdmin,
   maskAadhaar,
   maskBankAccount,
+  maskPan,
 } from "@/modules/hrm/rbac";
 import { z } from "zod";
 import {
@@ -31,8 +38,7 @@ import {
 } from "@/modules/hrm/validators/employee";
 
 export function getTodayUtcDate(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  return getIstDateOnlyUtc(new Date());
 }
 
 export function getCurrentFinancialYear(): string {
@@ -45,9 +51,6 @@ export function getCurrentFinancialYear(): string {
 
 export async function getHrmSummary(actor: HrmActor) {
   const today = getTodayUtcDate();
-  const now = new Date();
-  const month = now.getMonth() + 1;
-  const year = now.getFullYear();
   const scope = employeeScopeWhere(actor);
 
   const [
@@ -56,9 +59,6 @@ export async function getHrmSummary(actor: HrmActor) {
     todayAttendance,
     pendingLeaves,
     pendingRegularizations,
-    pendingExpenses,
-    currentPayroll,
-    latestPayroll,
   ] = await Promise.all([
     prisma.employee.count({ where: { ...scope, status: { not: EmployeeStatus.EXITED } } }),
     prisma.employee.count({ where: { ...scope, status: EmployeeStatus.ACTIVE } }),
@@ -81,20 +81,6 @@ export async function getHrmSummary(actor: HrmActor) {
         status: ApprovalStatus.PENDING,
         employee: scope,
       },
-    }),
-    prisma.expenseClaim.count({
-      where: {
-        status: { in: [ExpenseStatus.PENDING_MANAGER, ExpenseStatus.PENDING_ACCOUNTS] },
-        employee: scope,
-      },
-    }),
-    prisma.payrollRun.findUnique({
-      where: { month_year_cycleKey: { month, year, cycleKey: "REGULAR" } },
-      select: { status: true, month: true, year: true, totalNetPay: true },
-    }),
-    prisma.payrollRun.findFirst({
-      orderBy: [{ year: "desc" }, { month: "desc" }],
-      select: { status: true, month: true, year: true, totalNetPay: true },
     }),
   ]);
 
@@ -124,40 +110,17 @@ export async function getHrmSummary(actor: HrmActor) {
     onLeaveToday,
     lateToday,
     fieldVisitsToday,
-    pendingApprovals: pendingLeaves + pendingRegularizations + pendingExpenses,
+    pendingApprovals: pendingLeaves + pendingRegularizations,
     pendingBreakdown: {
       leaves: pendingLeaves,
       regularizations: pendingRegularizations,
-      expenses: pendingExpenses,
     },
-    payrollStatus: currentPayroll
-      ? {
-          status: currentPayroll.status,
-          month: currentPayroll.month,
-          year: currentPayroll.year,
-          totalNetPay: Number(currentPayroll.totalNetPay),
-        }
-      : latestPayroll
-      ? {
-          status: "NOT_RUN" as const,
-          lastRunStatus: latestPayroll.status,
-          month,
-          year,
-          lastRunMonth: latestPayroll.month,
-          lastRunYear: latestPayroll.year,
-          totalNetPay: Number(latestPayroll.totalNetPay),
-        }
-      : {
-          status: "NOT_RUN" as const,
-          month,
-          year,
-          totalNetPay: 0,
-        },
   };
 }
 
-export async function getHrmMasters() {
-  const [departments, workLocations, shifts, managers, users] = await Promise.all([
+export async function getHrmMasters(actor: HrmActor) {
+  const [branches, departments, workLocations, shifts, managers, users, directoryLocations] = await Promise.all([
+    prisma.orgBranch.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.department.findMany({
       where: { isActive: true },
       select: { id: true, name: true, code: true },
@@ -196,19 +159,25 @@ export async function getHrmMasters() {
       orderBy: { name: "asc" },
     }),
     prisma.employee.findMany({
-      where: { deletedAt: null, status: { not: EmployeeStatus.EXITED } },
+      where: { ...employeeScopeWhere(actor), status: { not: EmployeeStatus.EXITED } },
       select: { id: true, empCode: true, fullName: true, designation: true },
       orderBy: { fullName: "asc" },
     }),
-    prisma.user.findMany({
+    !isHrAdmin(actor) ? [] : prisma.user.findMany({
       where: { isActive: true, employee: null },
       select: { id: true, name: true, email: true, role: true },
       orderBy: { name: "asc" },
+    }),
+    prisma.workLocation.findMany({
+      where: { OR: [{ isActive: true }, { employees: { some: employeeScopeWhere(actor) } }] },
+      select: { id: true, name: true, isActive: true },
+      orderBy: [{ isActive: "desc" }, { name: "asc" }],
     }),
   ]);
 
   return {
     departments,
+    directoryLocations,
     workLocations: workLocations.map((w) => ({
       ...w,
       latitude: w.latitude !== null ? Number(w.latitude) : null,
@@ -219,11 +188,13 @@ export async function getHrmMasters() {
       overtimeMultiplier: Number(s.overtimeMultiplier),
     })),
     managers,
+    branches,
     unlinkedUsers: users,
   };
 }
 
 export interface ListEmployeesParams {
+  orgBranchId?: string;
   search?: string;
   departmentId?: string;
   status?: EmployeeStatus | "ALL";
@@ -245,6 +216,7 @@ export async function listEmployees(actor: HrmActor, params: ListEmployeesParams
     ...employeeScopeWhere(actor),
     ...(params.departmentId ? { departmentId: params.departmentId } : {}),
     ...(params.status && params.status !== "ALL" ? { status: params.status } : {}),
+    ...(params.orgBranchId ? { orgBranchId: params.orgBranchId } : {}),
     ...(params.workLocationId ? { workLocationId: params.workLocationId } : {}),
     ...(params.employmentType && params.employmentType !== "ALL"
       ? { employmentType: params.employmentType }
@@ -278,7 +250,13 @@ export async function listEmployees(actor: HrmActor, params: ListEmployeesParams
     prisma.employee.count({ where }),
     prisma.employee.findMany({
       where,
-      include: {
+      select: {
+        id: true, empCode: true, fullName: true, firstName: true, lastName: true,
+        photoUrl: true, email: true, phone: true, designation: true, grade: true,
+        empGroup: true, employmentType: true, status: true, faceStatus: true,
+        orgBranch: { select: { name: true } },
+        documentRequests: { where: {status:{not:"CANCELLED"}}, select:{status:true,expiresOn:true} },
+        hrmRole: true, joiningDate: true,
         department: { select: { id: true, name: true, code: true } },
         workLocation: { select: { id: true, name: true, type: true, selfieRequired: true } },
         shift: { select: { id: true, name: true, type: true } },
@@ -289,7 +267,7 @@ export async function listEmployees(actor: HrmActor, params: ListEmployeesParams
           select: { status: true, checkInAt: true, checkInOutsideGeofence: true },
         },
       },
-      orderBy,
+      orderBy: [orderBy, { id: "asc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),
@@ -298,6 +276,9 @@ export async function listEmployees(actor: HrmActor, params: ListEmployeesParams
   const employees = rows.map((emp) => ({
     id: emp.id,
     empCode: emp.empCode,
+    branch: emp.orgBranch?.name,
+    verifiedDocs: emp.documentRequests.filter(d=>d.status==="VERIFIED" && (!d.expiresOn || d.expiresOn >= today)).length,
+    requiredDocs: emp.documentRequests.length,
     fullName: emp.fullName,
     firstName: emp.firstName,
     lastName: emp.lastName,
@@ -362,8 +343,13 @@ export async function getEmployeeProfile(
         where: { deletedAt: null },
         select: { id: true, empCode: true, fullName: true, designation: true, status: true },
       },
+      orgBranch: { select: { name: true } },
       documents: { orderBy: { createdAt: "desc" } },
-      history: { orderBy: { effectiveDate: "desc" } },
+      documentRequests: {
+        where: { status: { not: "CANCELLED" } },
+        orderBy: [{ status: "asc" }, { createdAt: "desc" }],
+      },
+      history: { orderBy: [{ effectiveDate: "desc" }, { createdAt: "desc" }] },
       salaryStructures: { orderBy: { effectiveFrom: "desc" } },
       payrollItems: {
         where: { payrollRun: { status: { in: ["APPROVED", "LOCKED", "PAID"] } } },
@@ -382,9 +368,12 @@ export async function getEmployeeProfile(
       },
       leaveRequests: {
         where: { deletedAt: null },
-        include: { policy: { select: { name: true, colorHex: true, isPaid: true } } },
-        orderBy: { createdAt: "desc" },
-        take: 10,
+        include: {
+          policy: { select: { name: true, colorHex: true, isPaid: true, code: true } },
+          approver: { select: { fullName: true } },
+        },
+        orderBy: [{ fromDate: "desc" }, { createdAt: "desc" }],
+        take: 40,
       },
       expenseClaims: {
         orderBy: { createdAt: "desc" },
@@ -396,11 +385,192 @@ export async function getEmployeeProfile(
 
   if (!emp) return { forbidden: false as const, employee: null };
 
+  const currentFy = getCurrentFinancialYear();
+  const currentMonthKey = getLeaveMonthKeyForDate();
+  const fyBounds = getFyBounds(currentFy);
+
+  const [activePolicies, monthBalances, fyRequests, fyAdjustments, compOffCredits] =
+    await Promise.all([
+      prisma.leavePolicy.findMany({
+        where: { isActive: true, deletedAt: null },
+        orderBy: [{ isCustom: "asc" }, { code: "asc" }],
+      }),
+      prisma.leaveBalance.findMany({
+        where: { employeeId: emp.id, fyYear: currentMonthKey },
+      }),
+      prisma.leaveRequest.findMany({
+        where: {
+          employeeId: emp.id,
+          deletedAt: null,
+          fromDate: { gte: fyBounds.start, lte: fyBounds.end },
+          status: { in: [ApprovalStatus.APPROVED, ApprovalStatus.PENDING] },
+        },
+        select: {
+          policyCode: true,
+          status: true,
+          days: true,
+          paidDays: true,
+          lopDays: true,
+        },
+      }),
+      prisma.leaveLedger.findMany({
+        where: {
+          employeeId: emp.id,
+          entryType: "ADJUSTMENT",
+          createdAt: { gte: fyBounds.start, lte: fyBounds.end },
+        },
+        select: { policyCode: true, days: true },
+      }),
+      prisma.compOffCredit.findMany({
+        where: { employeeId: emp.id, status: { in: ["ACTIVE", "USED"] } },
+        select: { days: true, remainingDays: true, status: true },
+      }),
+    ]);
+
+  const monthBalMap = new Map(monthBalances.map((b) => [b.policyCode, b]));
+  const fyReqStatsMap = new Map<
+    string,
+    { usedPaid: number; usedAll: number; pendingPaid: number; pendingAll: number; lopDays: number }
+  >();
+
+  for (const r of fyRequests) {
+    const entry = fyReqStatsMap.get(r.policyCode) ?? {
+      usedPaid: 0,
+      usedAll: 0,
+      pendingPaid: 0,
+      pendingAll: 0,
+      lopDays: 0,
+    };
+    const daysNum = Number(r.days);
+    const paidNum = Number(r.paidDays);
+    const lopNum = Number(r.lopDays);
+    if (r.status === ApprovalStatus.APPROVED) {
+      entry.usedPaid = roundTwo(entry.usedPaid + paidNum);
+      entry.usedAll = roundTwo(entry.usedAll + daysNum);
+      entry.lopDays = roundTwo(entry.lopDays + lopNum);
+    } else if (r.status === ApprovalStatus.PENDING) {
+      entry.pendingPaid = roundTwo(entry.pendingPaid + paidNum);
+      entry.pendingAll = roundTwo(entry.pendingAll + daysNum);
+    }
+    fyReqStatsMap.set(r.policyCode, entry);
+  }
+
+  const adjMap = new Map<string, number>();
+  for (const a of fyAdjustments) {
+    adjMap.set(a.policyCode, roundTwo((adjMap.get(a.policyCode) ?? 0) + Number(a.days)));
+  }
+
+  const compOffTotalEarned = roundTwo(
+    compOffCredits.reduce((sum, c) => sum + Number(c.days), 0)
+  );
+  const compOffRemaining = roundTwo(
+    compOffCredits
+      .filter((c) => c.status === "ACTIVE")
+      .reduce((sum, c) => sum + Number(c.remainingDays), 0)
+  );
+
+  const existingFyBalMap = new Map(emp.leaveBalances.map((b) => [b.policyCode, b]));
+
+  const computedLeaveBalances = activePolicies
+    .filter((p) => {
+      if (p.leaveType !== LeaveType.MATERNITY_PATERNITY) return true;
+      const stats = fyReqStatsMap.get(p.code);
+      return Boolean(
+        monthBalMap.get(p.code) ||
+          (stats && (stats.usedAll > 0 || stats.pendingAll > 0))
+      );
+    })
+    .map((p) => {
+      const monthBal = monthBalMap.get(p.code);
+      const existingFy = existingFyBalMap.get(p.code);
+      const stats = fyReqStatsMap.get(p.code) ?? {
+        usedPaid: 0,
+        usedAll: 0,
+        pendingPaid: 0,
+        pendingAll: 0,
+        lopDays: 0,
+      };
+      const manualAdj = adjMap.get(p.code) ?? 0;
+      const monthlyQuota = Number(p.accrualPerMonth || 0);
+      const isUnlimited = !p.isPaid;
+
+      // Annual leave quota strictly equals monthly leaves * 12 when monthly accrual is set
+      let annualTotal =
+        monthlyQuota > 0 ? roundTwo(monthlyQuota * 12) : Number(p.yearlyQuota || 0);
+      let used = stats.usedPaid;
+      let pending = stats.pendingPaid;
+      let currentAvailable = 0;
+
+      if (p.leaveType === LeaveType.COMP_OFF) {
+        const compEarned = Math.max(
+          compOffTotalEarned,
+          monthBal ? Number(monthBal.allocated) : 0
+        );
+        annualTotal = roundTwo(compEarned);
+        currentAvailable = roundTwo(
+          Math.max(
+            0,
+            (compOffCredits.length > 0
+              ? compOffRemaining
+              : monthBal
+              ? Number(monthBal.available)
+              : 0) - stats.pendingAll
+          )
+        );
+        used = stats.usedAll;
+        pending = stats.pendingAll;
+      } else if (isUnlimited) {
+        annualTotal = 0;
+        currentAvailable = 0;
+        used = stats.usedAll;
+        pending = stats.pendingAll;
+      } else {
+        currentAvailable = Math.max(
+          0,
+          roundTwo(annualTotal + manualAdj - used - pending)
+        );
+      }
+
+      const monthAvailable = monthBal
+        ? Number(monthBal.available)
+        : isUnlimited
+        ? 0
+        : monthlyQuota > 0
+        ? monthlyQuota
+        : annualTotal;
+
+      return {
+        id: monthBal?.id ?? existingFy?.id ?? `policy-${p.id}`,
+        leaveType: p.leaveType,
+        policyCode: p.code,
+        fyYear: currentFy,
+        monthKey: currentMonthKey,
+        monthlyQuota,
+        annualTotal,
+        opening: monthBal ? Number(monthBal.opening) : 0,
+        accrued: annualTotal,
+        allocated: annualTotal,
+        carriedForward: monthBal ? Number(monthBal.carriedForward) : 0,
+        used,
+        pending,
+        available: currentAvailable,
+        monthAvailable,
+        monthUsed: monthBal ? Number(monthBal.used) : 0,
+        monthPending: monthBal ? Number(monthBal.pending) : 0,
+        isUnlimited,
+        policy: {
+          name: p.name,
+          colorHex: p.colorHex,
+          isPaid: p.isPaid,
+        },
+      };
+    });
+
   const reveal = Boolean(options?.revealSensitive);
   const canUnmaskAadhaar = reveal && canViewUnmaskedAadhaar(actor);
   const canUnmaskBank = reveal && canViewUnmaskedBank(actor);
-  const canViewSalaryNumbers =
-    isHrAdmin(actor) || actor.hrmRole === "ACCOUNTANT" || actor.employeeId === emp.id;
+  const privateProfile = isHrAdmin(actor) || actor.employeeId === emp.id;
+  const canViewSalaryNumbers = canViewEmployeeCompensation(actor, emp.id);
 
   if (reveal && (canUnmaskAadhaar || canUnmaskBank)) {
     await logAudit({
@@ -426,8 +596,16 @@ export async function getEmployeeProfile(
     },
     employee: {
       ...emp,
+      ...(!privateProfile ? {
+        documents: [], documentRequests: [], history: [], faceReferencePhotoUrl: null,
+        permanentAddress: null, currentAddress: null, maritalStatus: null, bloodGroup: null,
+        bankName: null, bankIfsc: null, bankBranch: null,
+      } : {}),
       aadhaarNumber: canUnmaskAadhaar ? emp.aadhaarNumber : maskAadhaar(emp.aadhaarNumber),
       aadhaarMasked: !canUnmaskAadhaar,
+      panNumber: canViewSalaryNumbers ? emp.panNumber : maskPan(emp.panNumber),
+      uanNumber: canViewSalaryNumbers ? emp.uanNumber : maskBankAccount(emp.uanNumber),
+      esicNumber: canViewSalaryNumbers ? emp.esicNumber : maskBankAccount(emp.esicNumber),
       bankAccountNumber: canUnmaskBank
         ? emp.bankAccountNumber
         : maskBankAccount(emp.bankAccountNumber),
@@ -474,23 +652,25 @@ export async function getEmployeeProfile(
             status: ln.status,
           }))
         : [],
-      leaveBalances: emp.leaveBalances.map((lb) => ({
-        ...lb,
-        allocated: Number(lb.allocated),
-        carriedForward: Number(lb.carriedForward),
-        accrued: Number(lb.accrued),
-        used: Number(lb.used),
-        pending: Number(lb.pending),
-        available: Number(lb.available),
-      })),
+      leaveBalances: computedLeaveBalances,
       leaveRequests: emp.leaveRequests.map((lr) => ({
         ...lr,
+        fromDate: lr.fromDate.toISOString(),
+        toDate: lr.toDate.toISOString(),
+        createdAt: lr.createdAt.toISOString(),
+        updatedAt: lr.updatedAt.toISOString(),
+        reviewedAt: lr.reviewedAt?.toISOString() ?? null,
         days: Number(lr.days),
+        calendarDays: Number(lr.calendarDays),
+        paidDays: Number(lr.paidDays),
+        lopDays: Number(lr.lopDays),
       })),
-      expenseClaims: emp.expenseClaims.map((ex) => ({
-        ...ex,
-        amount: Number(ex.amount),
-      })),
+      expenseClaims: canViewSalaryNumbers
+        ? emp.expenseClaims.map((ex) => ({
+            ...ex,
+            amount: Number(ex.amount),
+          }))
+        : [],
     },
   };
 }
@@ -571,6 +751,7 @@ export async function createEmployee(
         grade: input.grade || null,
         empGroup: input.empGroup,
         reportingManagerId: input.reportingManagerId || null,
+        orgBranchId: input.orgBranchId || null,
         employmentType: input.employmentType,
         workLocationId: input.workLocationId,
         shiftId: input.shiftId,
@@ -615,25 +796,20 @@ export async function createEmployee(
     });
 
     if (policies.length > 0) {
-      const allocRows = policies
+      const monthKey = getLeaveMonthKeyForDate(joiningDate);
+      const annualAllocRows = policies
         .filter((p) => p.leaveType !== LeaveType.MATERNITY_PATERNITY)
         .map((p) => {
-          const proRata = calculateProRataQuota({
-            yearlyQuota: Number(p.yearlyQuota),
-            joiningDate,
-            fyYear,
-            proRataEnabled: p.proRataEnabled,
-          });
+          const monthly = Number(p.accrualPerMonth || 0);
+          const annualQuota = monthly > 0 ? roundTwo(monthly * 12) : Number(p.yearlyQuota || 0);
           return {
             policy: p,
-            quota: proRata.quota,
-            isProRated: proRata.isProRated,
-            eligibleMonths: proRata.eligibleMonths,
+            quota: annualQuota,
           };
         });
 
       await tx.leaveBalance.createMany({
-        data: allocRows.map((row) => ({
+        data: annualAllocRows.map((row) => ({
           employeeId: emp.id,
           policyId: row.policy.id,
           policyCode: row.policy.code,
@@ -644,9 +820,43 @@ export async function createEmployee(
           accrued: row.quota,
           available: row.quota,
         })),
+        skipDuplicates: true,
       });
 
-      const ledgerData = allocRows
+      const monthlyAllocRows = policies
+        .filter((p) => p.leaveType !== LeaveType.MATERNITY_PATERNITY)
+        .map((p) => {
+          const quota = p.isPaid
+            ? calculateMonthlyQuotaAllocation({
+                yearlyQuota: Number(p.yearlyQuota),
+                accrualPerMonth: Number(p.accrualPerMonth),
+                joiningDate,
+                monthKey,
+                proRataEnabled: p.proRataEnabled,
+              }).quota
+            : 0;
+          return {
+            policy: p,
+            quota,
+          };
+        });
+
+      await tx.leaveBalance.createMany({
+        data: monthlyAllocRows.map((row) => ({
+          employeeId: emp.id,
+          policyId: row.policy.id,
+          policyCode: row.policy.code,
+          leaveType: row.policy.leaveType,
+          fyYear: monthKey,
+          opening: 0,
+          allocated: row.quota,
+          accrued: row.quota,
+          available: row.quota,
+        })),
+        skipDuplicates: true,
+      });
+
+      const ledgerData = annualAllocRows
         .filter((r) => r.quota > 0)
         .map((row) => ({
           employeeId: emp.id,
@@ -657,9 +867,7 @@ export async function createEmployee(
           entryType: "OPENING",
           days: row.quota,
           balanceAfter: row.quota,
-          reason: row.isProRated
-            ? `Onboarding pro-rata FY ${fyYear} quota (${row.eligibleMonths} eligible months)`
-            : `Onboarding FY ${fyYear} allocation`,
+          reason: `Onboarding FY ${fyYear} annual allocation (${row.quota}d)`,
           referenceType: "EMPLOYEE_ONBOARDING",
           referenceId: emp.id,
           actorId: actor.user.id,
@@ -704,6 +912,12 @@ export async function updateEmployee(
 ) {
   const existing = await prisma.employee.findFirst({
     where: { id, deletedAt: null },
+    include: {
+      department: { select: { name: true } },
+      workLocation: { select: { name: true } },
+      shift: { select: { name: true } },
+      reportingManager: { select: { fullName: true } },
+    },
   });
   if (!existing) return null;
 
@@ -767,6 +981,8 @@ export async function updateEmployee(
           ? { connect: { id: input.reportingManagerId } }
           : { disconnect: true };
     }
+    if (input.orgBranchId !== undefined) data.orgBranch = input.orgBranchId ? { connect: { id: input.orgBranchId } } : { disconnect: true };
+    if (input.trackingEnabled !== undefined) data.trackingEnabled = input.trackingEnabled;
     if (input.employmentType !== undefined) data.employmentType = input.employmentType;
     if (input.workLocationId !== undefined) {
       data.workLocation = input.workLocationId
@@ -788,16 +1004,306 @@ export async function updateEmployee(
   const updated = await prisma.employee.update({
     where: { id },
     data,
+    include: {
+      department: { select: { name: true } },
+      workLocation: { select: { name: true } },
+      shift: { select: { name: true } },
+      reportingManager: { select: { fullName: true } },
+    },
   });
 
   if (input.status === EmployeeStatus.EXITED && existing.status !== EmployeeStatus.EXITED) {
-    if (!existing.exitDate && !data.exitDate) {
+    const rawExit = existing.exitDate ?? updated.exitDate ?? new Date();
+    const effectiveExit = rawExit instanceof Date ? rawExit : new Date(rawExit);
+    if (!existing.exitDate && !updated.exitDate) {
       await prisma.employee.update({
         where: { id },
-        data: { exitDate: new Date() },
+        data: { exitDate: effectiveExit },
       });
     }
     await deleteBiometricsOnExit(id, actor.user.id);
+
+    // Auto-deactivate portal user once last working day is reached
+    const todayEnd = new Date();
+    todayEnd.setUTCHours(23, 59, 59, 999);
+    if (updated.userId && effectiveExit <= todayEnd) {
+      await prisma.user.update({
+        where: { id: updated.userId },
+        data: { isActive: false, sessionVersion: { increment: 1 } },
+      });
+      await logAudit({
+        actorId: actor.user.id !== "guest-admin" ? actor.user.id : null,
+        action: "USER_AUTO_DEACTIVATE",
+        entityType: "User",
+        entityId: updated.userId,
+        after: { employeeId: id, exitDate: effectiveExit.toISOString() },
+        request,
+      });
+    }
+  }
+
+  // Record even small edits onto the Employment History Timeline
+  const createdById = actor.user.id !== "guest-admin" ? actor.user.id : null;
+  const actorLabel = actor.user.name || actor.user.email || "Admin";
+  const today = getTodayUtcDate();
+  const fmtDate = (d?: Date | null) => (d ? d.toISOString().slice(0, 10) : "—");
+  const str = (v?: string | null) => (v && v.trim() ? v.trim() : "—");
+
+  const transferDiffs: Array<{ label: string; from: string; to: string }> = [];
+  if ((existing.departmentId ?? null) !== (updated.departmentId ?? null)) {
+    transferDiffs.push({
+      label: "Department",
+      from: existing.department?.name ?? "—",
+      to: updated.department?.name ?? "—",
+    });
+  }
+  if ((existing.workLocationId ?? null) !== (updated.workLocationId ?? null)) {
+    transferDiffs.push({
+      label: "Work Location",
+      from: existing.workLocation?.name ?? "—",
+      to: updated.workLocation?.name ?? "—",
+    });
+  }
+  if ((existing.shiftId ?? null) !== (updated.shiftId ?? null)) {
+    transferDiffs.push({
+      label: "Shift",
+      from: existing.shift?.name ?? "—",
+      to: updated.shift?.name ?? "—",
+    });
+  }
+
+  const roleDiffs: Array<{ label: string; from: string; to: string }> = [];
+  if (existing.designation !== updated.designation) {
+    roleDiffs.push({ label: "Designation", from: existing.designation, to: updated.designation });
+  }
+  if ((existing.grade ?? null) !== (updated.grade ?? null)) {
+    roleDiffs.push({ label: "Grade", from: str(existing.grade), to: str(updated.grade) });
+  }
+  if (existing.hrmRole !== updated.hrmRole) {
+    roleDiffs.push({ label: "HRM Role", from: existing.hrmRole, to: updated.hrmRole });
+  }
+  if (existing.employmentType !== updated.employmentType) {
+    roleDiffs.push({
+      label: "Employment Type",
+      from: existing.employmentType,
+      to: updated.employmentType,
+    });
+  }
+  if (existing.empGroup !== updated.empGroup) {
+    roleDiffs.push({ label: "Employee Group", from: existing.empGroup, to: updated.empGroup });
+  }
+  if ((existing.reportingManagerId ?? null) !== (updated.reportingManagerId ?? null)) {
+    roleDiffs.push({
+      label: "Reporting Manager",
+      from: existing.reportingManager?.fullName ?? "Top Management",
+      to: updated.reportingManager?.fullName ?? "Top Management",
+    });
+  }
+
+  const profileDiffs: Array<{ label: string; from: string; to: string }> = [];
+  if (existing.fullName !== updated.fullName) {
+    profileDiffs.push({ label: "Name", from: existing.fullName, to: updated.fullName });
+  }
+  if (existing.phone !== updated.phone) {
+    profileDiffs.push({ label: "Phone", from: existing.phone, to: updated.phone });
+  }
+  if ((existing.personalEmail ?? null) !== (updated.personalEmail ?? null)) {
+    profileDiffs.push({
+      label: "Personal Email",
+      from: str(existing.personalEmail),
+      to: str(updated.personalEmail),
+    });
+  }
+  if ((existing.currentAddress ?? null) !== (updated.currentAddress ?? null)) {
+    profileDiffs.push({
+      label: "Current Address",
+      from: str(existing.currentAddress),
+      to: str(updated.currentAddress),
+    });
+  }
+  if ((existing.permanentAddress ?? null) !== (updated.permanentAddress ?? null)) {
+    profileDiffs.push({
+      label: "Permanent Address",
+      from: str(existing.permanentAddress),
+      to: str(updated.permanentAddress),
+    });
+  }
+  if ((existing.emergencyContactName ?? null) !== (updated.emergencyContactName ?? null)) {
+    profileDiffs.push({
+      label: "Emergency Contact",
+      from: str(existing.emergencyContactName),
+      to: str(updated.emergencyContactName),
+    });
+  }
+  if ((existing.emergencyContactRelation ?? null) !== (updated.emergencyContactRelation ?? null)) {
+    profileDiffs.push({
+      label: "Emergency Relation",
+      from: str(existing.emergencyContactRelation),
+      to: str(updated.emergencyContactRelation),
+    });
+  }
+  if ((existing.emergencyContactPhone ?? null) !== (updated.emergencyContactPhone ?? null)) {
+    profileDiffs.push({
+      label: "Emergency Phone",
+      from: str(existing.emergencyContactPhone),
+      to: str(updated.emergencyContactPhone),
+    });
+  }
+  if (fmtDate(existing.dateOfBirth) !== fmtDate(updated.dateOfBirth)) {
+    profileDiffs.push({
+      label: "Date of Birth",
+      from: fmtDate(existing.dateOfBirth),
+      to: fmtDate(updated.dateOfBirth),
+    });
+  }
+  if ((existing.gender ?? null) !== (updated.gender ?? null)) {
+    profileDiffs.push({ label: "Gender", from: str(existing.gender), to: str(updated.gender) });
+  }
+  if ((existing.maritalStatus ?? null) !== (updated.maritalStatus ?? null)) {
+    profileDiffs.push({
+      label: "Marital Status",
+      from: str(existing.maritalStatus),
+      to: str(updated.maritalStatus),
+    });
+  }
+  if ((existing.bloodGroup ?? null) !== (updated.bloodGroup ?? null)) {
+    profileDiffs.push({
+      label: "Blood Group",
+      from: str(existing.bloodGroup),
+      to: str(updated.bloodGroup),
+    });
+  }
+  if ((existing.bankName ?? null) !== (updated.bankName ?? null)) {
+    profileDiffs.push({ label: "Bank Name", from: str(existing.bankName), to: str(updated.bankName) });
+  }
+  if ((existing.bankAccountNumber ?? null) !== (updated.bankAccountNumber ?? null)) {
+    profileDiffs.push({
+      label: "Bank Account",
+      from: maskBankAccount(existing.bankAccountNumber) || "—",
+      to: maskBankAccount(updated.bankAccountNumber) || "—",
+    });
+  }
+  if ((existing.bankIfsc ?? null) !== (updated.bankIfsc ?? null)) {
+    profileDiffs.push({ label: "IFSC", from: str(existing.bankIfsc), to: str(updated.bankIfsc) });
+  }
+  if ((existing.bankBranch ?? null) !== (updated.bankBranch ?? null)) {
+    profileDiffs.push({
+      label: "Bank Branch",
+      from: str(existing.bankBranch),
+      to: str(updated.bankBranch),
+    });
+  }
+  if ((existing.aadhaarNumber ?? null) !== (updated.aadhaarNumber ?? null)) {
+    profileDiffs.push({
+      label: "Aadhaar",
+      from: maskAadhaar(existing.aadhaarNumber) || "—",
+      to: maskAadhaar(updated.aadhaarNumber) || "—",
+    });
+  }
+  if ((existing.panNumber ?? null) !== (updated.panNumber ?? null)) {
+    profileDiffs.push({ label: "PAN", from: str(existing.panNumber), to: str(updated.panNumber) });
+  }
+  if ((existing.uanNumber ?? null) !== (updated.uanNumber ?? null)) {
+    profileDiffs.push({ label: "EPF UAN", from: str(existing.uanNumber), to: str(updated.uanNumber) });
+  }
+  if ((existing.esicNumber ?? null) !== (updated.esicNumber ?? null)) {
+    profileDiffs.push({
+      label: "ESIC Number",
+      from: str(existing.esicNumber),
+      to: str(updated.esicNumber),
+    });
+  }
+  if (fmtDate(existing.joiningDate) !== fmtDate(updated.joiningDate)) {
+    profileDiffs.push({
+      label: "Joining Date",
+      from: fmtDate(existing.joiningDate),
+      to: fmtDate(updated.joiningDate),
+    });
+  }
+  if (fmtDate(existing.probationEndDate) !== fmtDate(updated.probationEndDate)) {
+    profileDiffs.push({
+      label: "Probation End",
+      from: fmtDate(existing.probationEndDate),
+      to: fmtDate(updated.probationEndDate),
+    });
+  }
+  if (existing.dpdpConsentGiven !== updated.dpdpConsentGiven) {
+    profileDiffs.push({
+      label: "DPDP Consent",
+      from: existing.dpdpConsentGiven ? "Granted" : "Pending",
+      to: updated.dpdpConsentGiven ? "Granted" : "Pending",
+    });
+  }
+
+  const timelineEntries: Prisma.EmploymentHistoryCreateManyInput[] = [];
+
+  if (existing.status !== updated.status) {
+    if (updated.status === EmployeeStatus.EXITED) {
+      timelineEntries.push({
+        employeeId: id,
+        eventType: EmploymentEventType.EXIT,
+        effectiveDate: today,
+        fromValue: existing.status,
+        toValue: updated.status,
+        remarks: `Employee status updated to EXITED by ${actorLabel}`,
+        createdById,
+      });
+    } else if (
+      existing.status === EmployeeStatus.ON_PROBATION &&
+      updated.status === EmployeeStatus.ACTIVE
+    ) {
+      timelineEntries.push({
+        employeeId: id,
+        eventType: EmploymentEventType.PROBATION_CONFIRMED,
+        effectiveDate: today,
+        fromValue: existing.status,
+        toValue: updated.status,
+        remarks: `Probation confirmed to ACTIVE by ${actorLabel}`,
+        createdById,
+      });
+    } else {
+      roleDiffs.push({ label: "Status", from: existing.status, to: updated.status });
+    }
+  }
+
+  if (transferDiffs.length > 0) {
+    timelineEntries.push({
+      employeeId: id,
+      eventType: EmploymentEventType.TRANSFER,
+      effectiveDate: today,
+      fromValue: transferDiffs.map((d) => `${d.label}: ${d.from}`).join(" • "),
+      toValue: transferDiffs.map((d) => `${d.label}: ${d.to}`).join(" • "),
+      remarks: `Updated by ${actorLabel}`,
+      createdById,
+    });
+  }
+
+  if (roleDiffs.length > 0) {
+    timelineEntries.push({
+      employeeId: id,
+      eventType: EmploymentEventType.ROLE_CHANGE,
+      effectiveDate: today,
+      fromValue: roleDiffs.map((d) => `${d.label}: ${d.from}`).join(" • "),
+      toValue: roleDiffs.map((d) => `${d.label}: ${d.to}`).join(" • "),
+      remarks: `Job details updated by ${actorLabel}`,
+      createdById,
+    });
+  }
+
+  if (profileDiffs.length > 0) {
+    timelineEntries.push({
+      employeeId: id,
+      eventType: EmploymentEventType.ROLE_CHANGE,
+      effectiveDate: today,
+      fromValue: profileDiffs.map((d) => `${d.label}: ${d.from}`).join(" • "),
+      toValue: profileDiffs.map((d) => `${d.label}: ${d.to}`).join(" • "),
+      remarks: `[Profile Edit] ${profileDiffs.map((d) => d.label).join(", ")} edited by ${actorLabel}`,
+      createdById,
+    });
+  }
+
+  if (timelineEntries.length > 0) {
+    await prisma.employmentHistory.createMany({ data: timelineEntries });
   }
 
   await logAudit({
@@ -827,7 +1333,7 @@ export async function addEmploymentHistory(
       fromValue: input.fromValue || null,
       toValue: input.toValue || null,
       remarks: input.remarks || null,
-      createdById: actor.user.id,
+      createdById: actor.user.id !== "guest-admin" ? actor.user.id : null,
     },
   });
 

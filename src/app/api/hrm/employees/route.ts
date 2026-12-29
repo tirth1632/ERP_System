@@ -12,6 +12,7 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const result = await listEmployees(actor, {
+    orgBranchId: searchParams.get("orgBranchId") || undefined,
     search: searchParams.get("search") || undefined,
     departmentId: searchParams.get("departmentId") || undefined,
     status: (searchParams.get("status") as EmployeeStatus | "ALL") || "ALL",

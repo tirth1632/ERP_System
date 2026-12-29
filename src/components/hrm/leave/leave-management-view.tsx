@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApprovalStatus, HrmRole } from "@prisma/client";
 import {
@@ -85,9 +85,9 @@ export function LeaveManagementView({
   );
   const [subTab, setSubTab] = useState<string>(isAccountant ? "balances" : "requests");
 
-  const now = new Date();
-  const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
-  const [calYear, setCalYear] = useState(now.getFullYear());
+  const now = new Date(Date.now() + 330 * 60000);
+  const [calMonth, setCalMonth] = useState(now.getUTCMonth() + 1);
+  const [calYear, setCalYear] = useState(now.getUTCFullYear());
   const [statusFilter, setStatusFilter] = useState<string>(initialStatusFilter || "ALL");
 
   useEffect(() => {
@@ -112,40 +112,48 @@ export function LeaveManagementView({
   const [rejectionCode, setRejectionCode] = useState<string>(LEAVE_REJECTION_REASONS[0].code);
   const [reviewing, setReviewing] = useState(false);
 
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true);
+  const latestRequest = useRef(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const invalidRange = subTab === "requests" && !!fromFilter && !!toFilter && fromFilter > toFilter;
+  const loadWorkspace = useCallback(async (background = false) => {
+    const seq = ++latestRequest.current;
+    if (!background) setSelectedIds(new Set());
+    setLoadFailed(false);
+    if (invalidRange) { setLoading(false); return; }
+    if (!background) setLoading(true);
     try {
       const sp = new URLSearchParams({
         month: String(calMonth),
         year: String(calYear),
       });
-      if (statusFilter !== "ALL") sp.set("status", statusFilter);
-      if (policyFilter !== "ALL") sp.set("policyCode", policyFilter);
-      if (deptFilter && subTab !== "calendar") sp.set("departmentId", deptFilter);
-      if (fromFilter) sp.set("fromDate", fromFilter);
-      if (toFilter) sp.set("toDate", toFilter);
+      if (subTab === "requests") {
+        if (statusFilter !== "ALL") sp.set("status", statusFilter);
+        if (policyFilter !== "ALL") sp.set("policyCode", policyFilter);
+        if (deptFilter) sp.set("departmentId", deptFilter);
+        if (fromFilter) sp.set("fromDate", fromFilter);
+        if (toFilter) sp.set("toDate", toFilter);
+      }
 
       const res = await fetch(`/api/hrm/leave?${sp.toString()}`, { cache: "no-store" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        toast.error(err.error || "Failed to load leave workspace");
-        return;
-      }
+      if (!res.ok) throw new Error();
       const data: LeaveWorkspacePayload = await res.json();
+      if (seq !== latestRequest.current) return;
       setWorkspace(data);
+    } catch {
+      if (seq === latestRequest.current) setLoadFailed(true);
     } finally {
-      setLoading(false);
+      if (seq === latestRequest.current) setLoading(false);
     }
-  }, [calMonth, calYear, statusFilter, policyFilter, deptFilter, fromFilter, toFilter, subTab]);
+  }, [calMonth, calYear, statusFilter, policyFilter, deptFilter, fromFilter, toFilter, subTab, invalidRange]);
 
   useEffect(() => {
     loadWorkspace();
   }, [loadWorkspace]);
 
-  useHrmLiveRefresh(() => void loadWorkspace(), { ignoreSource: "leave" });
+  useHrmLiveRefresh(() => void loadWorkspace(true), { ignoreSource: "leave" });
 
   const filteredRequests = useMemo(() => {
-    if (!workspace) return [];
+    if (!workspace || invalidRange || loadFailed || loading) return [];
     const q = empSearch.trim().toLowerCase();
     return workspace.teamRequests.filter((r) => {
       if (!q) return true;
@@ -155,7 +163,7 @@ export function LeaveManagementView({
         r.policy.name.toLowerCase().includes(q)
       );
     });
-  }, [workspace, empSearch]);
+  }, [workspace, empSearch, invalidRange, loadFailed, loading]);
 
   async function handleReviewDecision(
     row: TeamLeaveRequestItem,
@@ -204,7 +212,8 @@ export function LeaveManagementView({
   }
 
   async function handleBulkApprove() {
-    if (selectedIds.size === 0) return;
+    const visibleIds = filteredRequests.filter(row => row.canApprove && selectedIds.has(row.id)).map(row => row.id);
+    if (!visibleIds.length || reviewing) return;
     setReviewing(true);
     try {
       const res = await fetch("/api/hrm/leave", {
@@ -212,7 +221,7 @@ export function LeaveManagementView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "BULK_APPROVE",
-          ids: Array.from(selectedIds),
+          ids: visibleIds,
           comment: "Bulk approved",
         }),
       });
@@ -274,7 +283,9 @@ export function LeaveManagementView({
     );
   }
 
-  if (!workspace) return null;
+  if (!workspace || loadFailed) return <div role="alert" className="rounded-lg border p-4">
+    Leave data unavailable. <Button variant="outline" onClick={() => void loadWorkspace()}>Retry</Button>
+  </div>;
 
   const approvablePending = filteredRequests.filter((r) => r.canApprove);
 
@@ -330,7 +341,7 @@ export function LeaveManagementView({
       ) : (
         <div className="space-y-4">
           {/* Company-Wide Summary Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="phone-metrics grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <Card className="border-amber-200/80">
               <CardContent className="p-4 flex items-center justify-between">
                 <div>
@@ -368,7 +379,7 @@ export function LeaveManagementView({
                   <p className="text-2xl font-bold text-blue-700 mt-0.5">
                     {workspace.summary.upcomingThisWeek}
                   </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">Next 7 days starting</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">Starts in the next 7 days</p>
                 </div>
                 <div className="h-9 w-9 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center">
                   <CalendarClock className="h-4 w-4" />
@@ -379,7 +390,7 @@ export function LeaveManagementView({
             <Card className="border-emerald-200/80">
               <CardContent className="p-4 flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-medium text-slate-500">Approved This Month</p>
+                  <p className="text-xs font-medium text-slate-500">Approved · {String(calMonth).padStart(2, "0")}/{calYear}</p>
                   <p className="text-2xl font-bold text-emerald-700 mt-0.5">
                     {workspace.summary.approvedThisMonth}
                   </p>
@@ -403,16 +414,16 @@ export function LeaveManagementView({
 
             <TabsContent value="requests" className="space-y-4">
               {/* Filter Bar */}
-              <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
+              <div className="phone-filters flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
                 <Filter className="h-4 w-4 text-slate-400" />
                 <Input
-                  placeholder="Employee name / code..."
+                  aria-label="Find employee" placeholder="Employee name / code..."
                   value={empSearch}
-                  onChange={(e) => setEmpSearch(e.target.value)}
+                  onChange={(e) => { setEmpSearch(e.target.value); setSelectedIds(new Set()); }}
                   className="w-44"
                 />
                 <Select
-                  value={statusFilter}
+                  aria-label="Leave status" value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
                   className="w-36"
                 >
@@ -423,7 +434,7 @@ export function LeaveManagementView({
                   <option value="CANCELLED">Cancelled</option>
                 </Select>
                 <Select
-                  value={policyFilter}
+                  aria-label="Leave policy" value={policyFilter}
                   onChange={(e) => setPolicyFilter(e.target.value)}
                   className="w-40"
                 >
@@ -435,7 +446,7 @@ export function LeaveManagementView({
                   ))}
                 </Select>
                 <Select
-                  value={deptFilter}
+                  aria-label="Leave department" value={deptFilter}
                   onChange={(e) => setDeptFilter(e.target.value)}
                   className="w-44"
                 >
@@ -448,19 +459,21 @@ export function LeaveManagementView({
                 </Select>
                 <Input
                   type="date"
-                  value={fromFilter}
+                  aria-label="Leave from" value={fromFilter}
                   onChange={(e) => setFromFilter(e.target.value)}
                   className="w-36"
                   title="From Date"
                 />
                 <Input
                   type="date"
-                  value={toFilter}
+                  aria-label="Leave to" value={toFilter}
                   onChange={(e) => setToFilter(e.target.value)}
                   className="w-36"
                   title="To Date"
                 />
-                {selectedIds.size > 0 && (
+                {invalidRange && <span role="alert" className="text-sm text-red-700">From date must be on or before the to date.</span>}
+                {loading && <span role="status">Updating leave requests…</span>}
+                {selectedIds.size > 0 && !loading && !invalidRange && (
                   <Button
                     type="button"
                     size="sm"
@@ -476,12 +489,12 @@ export function LeaveManagementView({
 
               <Card>
                 <CardContent className="p-0 overflow-x-auto">
-                  <Table>
+                  <Table className="phone-records">
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-10">
                           <input
-                            type="checkbox"
+                            type="checkbox" aria-label="Select all pending requests"
                             checked={
                               approvablePending.length > 0 &&
                               approvablePending.every((r) => selectedIds.has(r.id))
@@ -513,10 +526,10 @@ export function LeaveManagementView({
                       ) : (
                         filteredRequests.map((r) => (
                           <TableRow key={r.id}>
-                            <TableCell>
+                            <TableCell data-label="Select">
                               {r.canApprove && (
                                 <input
-                                  type="checkbox"
+                                  type="checkbox" aria-label={`Select request for ${r.employee.fullName}`}
                                   checked={selectedIds.has(r.id)}
                                   onChange={(e) => {
                                     const next = new Set(selectedIds);
@@ -527,13 +540,13 @@ export function LeaveManagementView({
                                 />
                               )}
                             </TableCell>
-                            <TableCell>
+                            <TableCell data-label="Employee">
                               <p className="font-semibold text-slate-900">{r.employee.fullName}</p>
                               <p className="text-[11px] text-slate-500">
                                 {r.employee.empCode} &bull; {r.employee.department?.name || "Unassigned"}
                               </p>
                             </TableCell>
-                            <TableCell className="text-xs">
+                            <TableCell data-label="Type & duration" className="text-xs">
                               <div className="flex items-center gap-1.5 font-semibold text-slate-900">
                                 <span
                                   className="h-2.5 w-2.5 rounded-full"
@@ -546,11 +559,11 @@ export function LeaveManagementView({
                                 {r.lopDays > 0 ? `• ${r.lopDays}d LOP` : ""}
                               </p>
                             </TableCell>
-                            <TableCell className="text-xs">
+                            <TableCell data-label="Dates" className="text-xs">
                               {formatDateIN(r.fromDate)}
                               {r.fromDate !== r.toDate ? ` → ${formatDateIN(r.toDate)}` : ""}
                             </TableCell>
-                            <TableCell className="text-xs space-y-1">
+                            <TableCell data-label="Balance / warnings" className="text-xs space-y-1">
                               <p className="font-medium text-slate-800">
                                 Monthly Bal: {r.currentAvailableBalance}d
                               </p>
@@ -565,7 +578,7 @@ export function LeaveManagementView({
                                 </Badge>
                               )}
                             </TableCell>
-                            <TableCell className="space-y-1">
+                            <TableCell data-label="Stage & status" className="space-y-1">
                               <Badge variant="outline" className={STATUS_CHIP[r.status]}>
                                 {r.status}
                               </Badge>
@@ -576,7 +589,7 @@ export function LeaveManagementView({
                                 </Badge>
                               )}
                             </TableCell>
-                            <TableCell>
+                            <TableCell data-label="Actions">
                               <Button
                                 type="button"
                                 size="sm"

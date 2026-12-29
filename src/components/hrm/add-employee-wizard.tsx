@@ -26,7 +26,9 @@ import {
 } from "@/components/ui/dialog";
 
 export interface HrmMastersData {
+  branches?: Array<{ id: string; name: string }>;
   departments: Array<{ id: string; name: string; code: string }>;
+  directoryLocations?: Array<{ id: string; name: string; isActive: boolean }>;
   workLocations: Array<{ id: string; name: string; type: string; selfieRequired: boolean }>;
   shifts: Array<{ id: string; name: string; type: string }>;
   managers: Array<{ id: string; empCode: string; fullName: string; designation: string }>;
@@ -51,42 +53,43 @@ export function AddEmployeeWizard({
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
-  const [form, setForm] = useState({
+  const blankForm = () => ({
     firstName: "",
     lastName: "",
     email: "",
     personalEmail: "",
     phone: "",
     dateOfBirth: "",
-    gender: "Male",
-    bloodGroup: "B+",
+    gender: "",
+    bloodGroup: "",
     currentAddress: "",
     emergencyContactName: "",
     emergencyContactRelation: "",
     emergencyContactPhone: "",
     empCode: "",
     userId: "",
-    departmentId: masters.departments[0]?.id ?? "",
+    orgBranchId: "",
+    departmentId: "",
     designation: "",
-    grade: "L4",
+    grade: "",
     empGroup: "OFFICE" as EmployeeGroup,
-    reportingManagerId: masters.managers[0]?.id ?? "",
+    reportingManagerId: "",
     employmentType: "PERMANENT" as EmploymentType,
-    workLocationId: masters.workLocations[0]?.id ?? "",
-    shiftId: masters.shifts[0]?.id ?? "",
+    workLocationId: "",
+    shiftId: "",
     status: "ACTIVE" as EmployeeStatus,
     hrmRole: "EMPLOYEE" as HrmRole,
-    joiningDate: new Date().toISOString().slice(0, 10),
+    joiningDate: new Date(Date.now()+330*60000).toISOString().slice(0, 10),
     probationEndDate: "",
-    bankName: "HDFC Bank",
+    bankName: "",
     bankAccountNumber: "",
     bankIfsc: "",
     bankBranch: "",
-    basicSalary: 15000,
-    hra: 6000,
-    conveyanceAllowance: 1500,
-    medicalAllowance: 1000,
-    specialAllowance: 2500,
+    basicSalary: "" as number | "",
+    hra: 0,
+    conveyanceAllowance: 0,
+    medicalAllowance: 0,
+    specialAllowance: 0,
     pfApplicable: true,
     esiApplicable: false,
     ptApplicable: true,
@@ -94,8 +97,10 @@ export function AddEmployeeWizard({
     panNumber: "",
     uanNumber: "",
     esicNumber: "",
-    dpdpConsentGiven: true,
+    dpdpConsentGiven: false,
   });
+
+  const [form, setForm] = useState(blankForm);
 
   const gross =
     Number(form.basicSalary || 0) +
@@ -115,8 +120,22 @@ export function AddEmployeeWizard({
         return false;
       }
     }
+    if (step === 0 && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim()) ||
+      !/^[+\d ()-]+$/.test(form.phone.trim()) || form.phone.replace(/\D/g,"").length < 8)) {
+      toast.error("Enter a valid work email and phone number.");
+      return false;
+    }
+    if (step === 2 && (form.basicSalary === "" || [form.basicSalary, form.hra, form.conveyanceAllowance,
+      form.medicalAllowance, form.specialAllowance].some(value => !Number.isFinite(value) || Number(value) < 0))) {
+      toast.error("Enter a basic salary and use non-negative amounts.");
+      return false;
+    }
+    if (step === 1 && form.dateOfBirth && form.joiningDate && form.dateOfBirth >= form.joiningDate) {
+      toast.error("Date of birth must be earlier than the joining date.");
+      return false;
+    }
     if (step === 1) {
-      if (!form.departmentId || !form.designation.trim() || !form.workLocationId || !form.shiftId || !form.joiningDate) {
+      if (!form.departmentId || form.designation.trim().length < 2 || !form.workLocationId || !form.shiftId || !form.joiningDate) {
         toast.error("Please complete Department, Designation, Location, Shift, and Joining Date.");
         return false;
       }
@@ -124,9 +143,8 @@ export function AddEmployeeWizard({
     return true;
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!validateStep()) return;
+  async function createEmployee() {
+    if (submitting || step !== STEPS.length - 1 || !validateStep()) return;
 
     setSubmitting(true);
     try {
@@ -135,6 +153,7 @@ export function AddEmployeeWizard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          email: form.email.trim(), phone: form.phone.trim(),
           userId: form.userId || null,
           reportingManagerId: form.reportingManagerId || null,
           probationEndDate: form.probationEndDate || null,
@@ -144,20 +163,29 @@ export function AddEmployeeWizard({
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || "Failed to add employee");
+        const issues = data.issues?.fieldErrors ?? {};
+        const field = Object.keys(issues)[0];
+        toast.error(field ? field + " — " + issues[field][0] : data.error || "Failed to add employee");
         return;
       }
       toast.success(`Added ${data.employee.fullName} (${data.employee.empCode})`);
       setOpen(false);
       setStep(0);
+      setForm(blankForm());
       onCreated();
+    } catch {
+      toast.error("Could not confirm creation. Refresh the directory before retrying.");
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={next => {
+      if (submitting) return;
+      if (!next) { setStep(0); setForm(blankForm()); }
+      setOpen(next);
+    }}>
       <DialogTrigger asChild>
         <Button variant="accent">
           <Plus className="h-4 w-4" /> Add Employee
@@ -191,7 +219,7 @@ export function AddEmployeeWizard({
           ))}
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={event => event.preventDefault()} className="space-y-4">
           {step === 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
@@ -242,6 +270,7 @@ export function AddEmployeeWizard({
                     value={form.gender}
                     onChange={(e) => setForm({ ...form, gender: e.target.value })}
                   >
+                    <option value="">Unspecified</option>
                     <option value="Male">Male</option>
                     <option value="Female">Female</option>
                     <option value="Other">Other</option>
@@ -296,12 +325,18 @@ export function AddEmployeeWizard({
                   value={form.departmentId}
                   onChange={(e) => setForm({ ...form, departmentId: e.target.value })}
                 >
+                  <option value="">Select department</option>
                   {masters.departments.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.name}
                     </option>
                   ))}
                 </Select>
+                  <Label>Organizational branch</Label>
+                  <Select value={form.orgBranchId} onChange={e => setForm({ ...form, orgBranchId: e.target.value })}>
+                    <option value="">Unassigned</option>
+                    {masters.branches?.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                  </Select>
               </div>
               <div className="space-y-1">
                 <Label>Designation *</Label>
@@ -329,6 +364,7 @@ export function AddEmployeeWizard({
                   value={form.workLocationId}
                   onChange={(e) => setForm({ ...form, workLocationId: e.target.value })}
                 >
+                  <option value="">Select work location</option>
                   {masters.workLocations.map((w) => (
                     <option key={w.id} value={w.id}>
                       {w.name}
@@ -342,6 +378,7 @@ export function AddEmployeeWizard({
                   value={form.shiftId}
                   onChange={(e) => setForm({ ...form, shiftId: e.target.value })}
                 >
+                  <option value="">Select shift</option>
                   {masters.shifts.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -444,7 +481,7 @@ export function AddEmployeeWizard({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label>Branch</Label>
+                  <Label>Bank branch</Label>
                   <Input
                     value={form.bankBranch}
                     onChange={(e) => setForm({ ...form, bankBranch: e.target.value })}
@@ -461,8 +498,8 @@ export function AddEmployeeWizard({
                     <Label>Basic</Label>
                     <Input
                       type="number"
-                      value={form.basicSalary}
-                      onChange={(e) => setForm({ ...form, basicSalary: Number(e.target.value) })}
+                      aria-label="Basic salary" min={0} step="0.01" required value={form.basicSalary}
+                      onChange={(e) => setForm({ ...form, basicSalary: e.target.value === "" ? "" : Number(e.target.value) })}
                     />
                   </div>
                   <div className="space-y-1">
@@ -555,8 +592,9 @@ export function AddEmployeeWizard({
                   DPDP Act Location Privacy Notice &amp; Consent
                 </div>
                 <p className="text-xs text-emerald-800 leading-relaxed">
-                  Joyous Industries records GPS coordinates strictly at explicit check-in, check-out,
-                  and logged field visits—never continuous background tracking.
+                  Joyous Industries records GPS coordinates at check-in, check-out and field visits.
+                  Employees can separately enable shift sharing, including background GPS, battery
+                  and cellular details on Android. They can stop sharing at any time.
                 </p>
                 <label className="flex items-center gap-2 text-xs font-medium text-emerald-950 pt-1 cursor-pointer">
                   <input
@@ -584,12 +622,13 @@ export function AddEmployeeWizard({
               <Button
                 type="button"
                 variant="accent"
-                onClick={() => validateStep() && setStep((s) => s + 1)}
+                key="next-step"
+                onClick={() => validateStep() && setStep((s) => Math.min(STEPS.length - 1, s + 1))}
               >
                 Next <ArrowRight className="h-4 w-4" />
               </Button>
             ) : (
-              <Button type="submit" variant="accent" disabled={submitting}>
+              <Button key="create-employee" type="button" onClick={createEmployee} variant="accent" disabled={submitting}>
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (

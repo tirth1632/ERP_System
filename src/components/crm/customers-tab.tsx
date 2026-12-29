@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ActivityType, CustomerType, FollowUpStatus } from "@prisma/client";
 import { toast } from "sonner";
 import {
@@ -102,6 +102,7 @@ export function CustomersTab({
   const [creating, setCreating] = useState(false);
 
   const [detailOpen, setDetailOpen] = useState(false);
+  const detailRequest = useRef(0);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<CustomerDetailDTO | null>(null);
   const [editing, setEditing] = useState(false);
@@ -187,12 +188,15 @@ export function CustomersTab({
 
   async function openCustomerDetail(id: string) {
     setDetailOpen(true);
+    const request = ++detailRequest.current;
+    setDetail(null);
     setDetailLoading(true);
     setEditing(false);
     setConfirmDelete(false);
     try {
       const res = await fetch(`/api/crm/customers/${id}`, { cache: "no-store" });
       const data = await res.json();
+      if (request !== detailRequest.current) return;
       if (!res.ok) {
         toast.error(data.error || "Failed to load customer");
         setDetailOpen(false);
@@ -218,15 +222,21 @@ export function CustomersTab({
         contactEmail: c.primaryContact?.email ?? "",
       });
       const defaultDue = new Date(Date.now() + 24 * 60 * 60 * 1000);
-      defaultDue.setHours(11, 0, 0, 0);
+      defaultDue.setTime(defaultDue.getTime() + 330 * 60000);
+      defaultDue.setUTCHours(11, 0, 0, 0);
       setFuForm({
         title: `Follow up with ${c.companyName}`,
-        dueAt: new Date(defaultDue.getTime() - defaultDue.getTimezoneOffset() * 60000)
+        dueAt: defaultDue
           .toISOString()
           .slice(0, 16),
       });
+    } catch {
+      if (request === detailRequest.current) {
+        toast.error("Could not load this record. Try again.");
+        setDetailOpen(false);
+      }
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   }
 
@@ -253,9 +263,9 @@ export function CustomersTab({
           creditDays: editForm.creditDays ? Number(editForm.creditDays) : null,
           assignedToId: editForm.assignedToId || null,
           contactId: detail.primaryContact?.id,
-          contactName: editForm.contactName || undefined,
+          contactName: editForm.contactName,
           contactDesignation: editForm.contactDesignation || null,
-          contactPhone: editForm.contactPhone || undefined,
+          contactPhone: editForm.contactPhone,
           contactEmail: editForm.contactEmail || null,
         }),
       });
@@ -327,7 +337,7 @@ export function CustomersTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: fuForm.title,
-          dueAt: new Date(fuForm.dueAt).toISOString(),
+          dueAt: new Date(fuForm.dueAt + "+05:30").toISOString(),
           customerId: detail.id,
           assignedToId: detail.assignedTo?.id ?? null,
         }),
@@ -472,10 +482,10 @@ export function CustomersTab({
               >
                 <div className="text-right">
                   <p className="text-sm font-semibold text-slate-900">
-                    {c.creditLimit ? formatINR(c.creditLimit) : "—"}
+                    {c.creditLimit != null ? formatINR(c.creditLimit) : "—"}
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    {c.creditDays ? `${c.creditDays} days credit` : `${c.counts.quotations} quotes`}
+                    {c.creditDays != null ? `${c.creditDays} days credit` : permissions.canReadQuotes ? `${c.counts.quotations} quotes` : ""}
                   </p>
                 </div>
                 {c.primaryContact?.phone && (
@@ -539,7 +549,7 @@ export function CustomersTab({
                     {[c.billingCity, c.billingState].filter(Boolean).join(", ") || "—"}
                   </TableCell>
                   <TableCell className="text-right font-medium">
-                    {c.creditLimit ? formatINR(c.creditLimit) : "—"}
+                    {c.creditLimit != null ? formatINR(c.creditLimit) : "—"}
                   </TableCell>
                   <TableCell className="text-xs">{c.assignedTo?.name ?? "Unassigned"}</TableCell>
                 </TableRow>
@@ -679,6 +689,16 @@ export function CustomersTab({
                     value={addForm.contactEmail}
                     onChange={(e) => setAddForm({ ...addForm, contactEmail: e.target.value })}
                   />
+                </div>
+                <div className="space-y-1">
+                  <Label>Billing PIN code</Label>
+                  <Input maxLength={12} value={addForm.billingPincode}
+                    onChange={(e) => setAddForm({ ...addForm, billingPincode: e.target.value })} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Contact designation</Label>
+                  <Input maxLength={100} value={addForm.contactDesignation}
+                    onChange={(e) => setAddForm({ ...addForm, contactDesignation: e.target.value })} />
                 </div>
                 {permissions.canAssignOwner && (
                   <div className="space-y-1">
@@ -883,21 +903,69 @@ export function CustomersTab({
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label>Primary Contact Name</Label>
+                      <Label>Primary Contact Name *</Label>
                       <Input
+                        required
                         value={editForm.contactName}
                         onChange={(e) => setEditForm({ ...editForm, contactName: e.target.value })}
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label>Primary Contact Phone</Label>
+                      <Label>Primary Contact Phone *</Label>
                       <Input
+                        required
                         value={editForm.contactPhone}
                         onChange={(e) =>
                           setEditForm({ ...editForm, contactPhone: e.target.value })
                         }
                       />
                     </div>
+                    <div className="space-y-1">
+                      <Label>Billing PIN code</Label>
+                      <Input maxLength={12} value={editForm.billingPincode}
+                        onChange={(e) => setEditForm({ ...editForm, billingPincode: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Contact designation</Label>
+                      <Input maxLength={100} value={editForm.contactDesignation}
+                        onChange={(e) => setEditForm({ ...editForm, contactDesignation: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>PAN</Label>
+                      <Input maxLength={10} value={editForm.pan}
+                        onChange={(e) => setEditForm({ ...editForm, pan: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Billing address</Label>
+                      <Input maxLength={200} value={editForm.billingLine1}
+                        onChange={(e) => setEditForm({ ...editForm, billingLine1: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Credit days</Label>
+                      <Input type="number" min={0} max={365} value={editForm.creditDays}
+                        onChange={(e) => setEditForm({ ...editForm, creditDays: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Contact email</Label>
+                      <Input type="email" value={editForm.contactEmail}
+                        onChange={(e) => setEditForm({ ...editForm, contactEmail: e.target.value })} />
+                    </div>
+                    {permissions.canAssignOwner && (
+                      <div className="space-y-1">
+                        <Label>Account Owner</Label>
+                        <Select
+                          value={editForm.assignedToId}
+                          onChange={(e) => setEditForm({ ...editForm, assignedToId: e.target.value })}
+                        >
+                          <option value="">Unassigned</option>
+                          {masters.assignees.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
                   </div>
                   <div className="flex justify-end gap-2">
                     <Button type="button" variant="outline" onClick={() => setEditing(false)}>
@@ -922,13 +990,13 @@ export function CustomersTab({
                     <div>
                       <p className="text-slate-400">Credit Limit</p>
                       <p className="font-semibold text-slate-900 mt-0.5">
-                        {detail.creditLimit ? formatINR(detail.creditLimit) : "—"}
+                        {detail.creditLimit != null ? formatINR(detail.creditLimit) : "—"}
                       </p>
                     </div>
                     <div>
                       <p className="text-slate-400">Credit Terms</p>
                       <p className="font-semibold text-slate-900 mt-0.5">
-                        {detail.creditDays ? `${detail.creditDays} days` : "—"}
+                        {detail.creditDays != null ? `${detail.creditDays} days` : "—"}
                       </p>
                     </div>
                     <div>
@@ -947,9 +1015,9 @@ export function CustomersTab({
                       <TabsTrigger value="followups">
                         Follow-ups ({detail.followUps.length})
                       </TabsTrigger>
-                      <TabsTrigger value="quotes">
+                      {permissions.canReadQuotes && <TabsTrigger value="quotes">
                         Quotations ({detail.quotations.length})
-                      </TabsTrigger>
+                      </TabsTrigger>}
                     </TabsList>
 
                     <TabsContent value="activities" className="space-y-3">
@@ -1024,7 +1092,7 @@ export function CustomersTab({
                             className="flex-1"
                           />
                           <Input
-                            type="datetime-local"
+                            aria-label="Due date and time (IST)" type="datetime-local"
                             required
                             value={fuForm.dueAt}
                             onChange={(e) => setFuForm({ ...fuForm, dueAt: e.target.value })}

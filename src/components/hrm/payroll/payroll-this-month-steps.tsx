@@ -20,7 +20,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
+
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -416,6 +416,9 @@ export function PayrollReviewStep({
   minBasicPercent: number;
   onSelectEmployeeItem: (item: PayrollItemRow) => void;
 }) {
+  const [focusId, setFocusId] = useState("");
+  const [checked, setChecked] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
   const [filterMode, setFilterMode] = useState<"ALL" | "ATTENTION" | "OVERTIME">("ALL");
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [insightsOpen, setInsightsOpen] = useState(false);
@@ -441,7 +444,10 @@ export function PayrollReviewStep({
     Math.round(overtimeItems.reduce((s, it) => s + it.overtimeHours, 0) * 100) / 100;
   const totalOvertimePay = overtimeItems.reduce((s, it) => s + it.overtimePay, 0);
 
+  const focus = attentionEntries.find(e => e.item.id === focusId) ?? attentionEntries[0];
+  const reviewed = attentionEntries.filter(e => checked.includes(e.item.id)).length;
   const filteredItems = run.items.filter((it) => {
+    if (![it.fullName, it.empCode].join(" ").toLowerCase().includes(query.trim().toLowerCase())) return false;
     if (filterMode === "ATTENTION" && !attentionIds.has(it.employeeId)) return false;
     if (filterMode === "OVERTIME" && it.overtimeHours <= 0 && it.overtimePay <= 0) return false;
     if (deptFilter !== "ALL" && it.departmentName !== deptFilter) return false;
@@ -452,138 +458,45 @@ export function PayrollReviewStep({
 
   return (
     <div className="space-y-4">
-      {/* Exception-First Needs Attention Card */}
-      <Card className={attentionEntries.length > 0 ? "border-amber-200 bg-amber-50/30" : "border-emerald-200 bg-emerald-50/30"}>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-bold flex items-center gap-2">
-            {attentionEntries.length > 0 ? (
-              <AlertTriangle className="h-4 w-4 text-amber-600" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            )}
-            Needs attention ({attentionEntries.length})
-          </CardTitle>
-          <CardDescription className="text-xs">
-            Shows take-home changes (&gt; {workspace.settings?.varianceAlertPercent ?? 20}%), missing bank details, holds, overtime, loans, incentives, joiners, leavers, and zero/negative Take-home.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2 text-xs">
-          {attentionEntries.length === 0 ? (
-            <p className="text-emerald-800 font-medium">
-              No exceptions found in this payroll run.
-            </p>
-          ) : (
-            <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
-              {attentionEntries.map(({ item, reasons, severity }) => (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
-                >
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {severity === "red" ? (
-                      <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                    )}
-                    <span className="font-semibold text-slate-900">
-                      {item.fullName} ({item.empCode})
-                    </span>
-                    <span className="text-slate-400">&bull;</span>
-                    <span className="text-slate-600 font-medium">
-                      Take-home {formatINR(item.netPay)}
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      {reasons.map((r) => (
-                        <Badge
-                          key={r}
-                          variant="outline"
-                          className={
-                            severity === "red"
-                              ? "bg-red-50 text-red-700 border-red-200 text-[10px]"
-                              : "bg-amber-50 text-amber-800 border-amber-200 text-[10px]"
-                          }
-                        >
-                          {r}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2.5 text-xs"
-                    onClick={() => onSelectEmployeeItem(item)}
-                  >
-                    Open
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-          <p className="text-xs font-medium text-slate-600 pt-1">
-            {normalCount} employees look normal
-          </p>
-        </CardContent>
-      </Card>
-
-      {/* Overtime Done Summary Section */}
-      <Card className="border-blue-200 bg-blue-50/30">
-        <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="text-sm font-bold flex items-center gap-2">
-              <Clock className="h-4 w-4 text-blue-600" />
-              Overtime Done ({overtimeItems.length})
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Employees with approved overtime worked this month and their computed overtime pay.
-            </CardDescription>
+      <div className="joy-stats">
+        <div data-tone="sky">Employees<strong>{run.items.length}</strong></div>
+        <div data-tone="honey">Need review<strong>{attentionEntries.length}</strong><span className="text-xs">{normalCount} passed checks</span></div>
+        <div data-tone="lilac">Overtime<strong>{totalOvertimeHours}h</strong><span className="text-xs">{overtimeItems.length} with overtime</span></div>
+        <div data-tone="mint">Overtime pay<strong>{formatINR(totalOvertimePay)}</strong></div>
+      </div>
+      {focus ? <section className="joy-focus" aria-label="Review payroll changes">
+        <div className="max-h-80 overflow-auto">
+          {attentionEntries.map(({item,severity}) => (
+            <button key={item.id} type="button" aria-pressed={item.id===focus.item.id} onClick={()=>setFocusId(item.id)}>
+              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-indigo-100 text-indigo-800">
+                {checked.includes(item.id) ? "✓" : item.fullName.split(" ").slice(0,2).map(n=>n[0]).join("")}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{item.fullName}</span>
+              {severity==="red" && <AlertCircle className="size-4 text-red-600"/>}
+              <strong>{formatINR(item.netPay)}</strong>
+            </button>
+          ))}
+        </div>
+        <div className="space-y-3">
+          <div className="flex justify-between gap-3 text-xs text-slate-500"><span>Review checklist · this session</span><span>{reviewed} of {attentionEntries.length} checked</span></div>
+          <progress aria-label="Review progress" max={attentionEntries.length} value={reviewed}/>
+          <h3 className="text-lg font-semibold">{focus.item.fullName}</h3>
+          <p className="text-xs text-slate-500">{focus.item.empCode} · {focus.item.departmentName}</p>
+          <p className="text-2xl font-semibold text-emerald-700">{formatINR(focus.item.netPay)} <span className="text-sm">take-home</span></p>
+          <div className="flex gap-2 flex-wrap">{focus.reasons.map(r=><Badge key={r} variant={focus.severity==="red"?"destructive":"warning"}>{r}</Badge>)}</div>
+          {focus.item.overtimeHours>0 && <p className="text-sm">{focus.item.overtimeHours} overtime hours · {formatINR(focus.item.overtimePay)}</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={()=>onSelectEmployeeItem(focus.item)}>View details</Button>
+            <Button onClick={()=>{
+              const id = focus.item.id;
+              if(checked.includes(id)) return setChecked(checked.filter(i=>i!==id));
+              const next = [...checked,id];
+              setChecked(next);
+              setFocusId(attentionEntries.find(e=>!next.includes(e.item.id))?.item.id ?? id);
+            }}>{checked.includes(focus.item.id) ? "Undo check" : "Check and continue"}</Button>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge variant="outline" className="bg-white text-slate-800 border-blue-200">
-              Total OT Hours: <strong className="ml-1">{totalOvertimeHours}h</strong>
-            </Badge>
-            <Badge variant="outline" className="bg-white text-blue-800 border-blue-200">
-              Total OT Pay: <strong className="ml-1">{formatINR(totalOvertimePay)}</strong>
-            </Badge>
-          </div>
-        </CardHeader>
-        <CardContent className="text-xs">
-          {overtimeItems.length === 0 ? (
-            <p className="text-slate-600">No approved overtime recorded for this month.</p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
-              {overtimeItems.map((it) => (
-                <div
-                  key={it.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-blue-100 bg-white px-3 py-2"
-                >
-                  <div className="min-w-0">
-                    <p className="font-semibold text-slate-900 truncate">
-                      {it.fullName} ({it.empCode})
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {it.departmentName} &bull;{" "}
-                      <strong className="text-blue-700">{it.overtimeHours}h overtime</strong> &bull;{" "}
-                      <strong className="text-emerald-700">{formatINR(it.overtimePay)}</strong>
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2.5 text-xs shrink-0"
-                    onClick={() => onSelectEmployeeItem(it)}
-                  >
-                    Open
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
+        </div>
+      </section> : <p className="text-sm text-emerald-700">All {normalCount} employees passed the automatic checks.</p>}
       {/* Filter Bar + Review Table (with Overtime column) */}
       <Card>
         <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2">
@@ -616,6 +529,7 @@ export function PayrollReviewStep({
               Overtime done ({overtimeItems.length})
             </Button>
           </div>
+          <input className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-sm" aria-label="Find employee" placeholder="Find an employee" value={query} onChange={e=>setQuery(e.target.value)}/>
           <Select
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
@@ -632,7 +546,7 @@ export function PayrollReviewStep({
         </CardHeader>
 
         <CardContent className="p-0 overflow-x-auto">
-          <Table>
+          <Table className="joy-list">
             <TableHeader>
               <TableRow>
                 <TableHead>Employee</TableHead>
@@ -645,6 +559,7 @@ export function PayrollReviewStep({
               </TableRow>
             </TableHeader>
             <TableBody>
+              {!filteredItems.length && <TableRow><TableCell colSpan={7} className="text-center">No employees match these filters</TableCell></TableRow>}
               {filteredItems.map((it) => {
                 const sev = attentionSeverityMap.get(it.employeeId);
                 const daysPaid = Math.min(
@@ -654,6 +569,8 @@ export function PayrollReviewStep({
                 return (
                   <TableRow
                     key={it.id}
+                    tabIndex={0}
+                    onKeyDown={e=>{ if(e.key==="Enter") onSelectEmployeeItem(it); }}
                     onClick={() => onSelectEmployeeItem(it)}
                     className={`cursor-pointer hover:bg-slate-50 ${
                       it.isHeld ? "bg-amber-50/40" : ""
@@ -665,7 +582,7 @@ export function PayrollReviewStep({
                         {it.empCode} &bull; {it.departmentName}
                       </p>
                     </TableCell>
-                    <TableCell className="text-xs">
+                    <TableCell data-label="Days paid" className="text-xs">
                       <span className="font-medium text-slate-900">
                         {daysPaid}/{it.workingDays}d
                       </span>
@@ -677,10 +594,10 @@ export function PayrollReviewStep({
                         </span>
                       )}
                     </TableCell>
-                    <TableCell className="text-xs">
+                    <TableCell data-label="Overtime" className="text-xs">
                       {it.overtimeHours > 0 || it.overtimePay > 0 ? (
                         <div>
-                          <span className="font-semibold text-blue-700">{it.overtimeHours}h</span>
+                          <span className="font-semibold text-blue-700">{it.overtimeHours}h overtime</span>
                           <span className="block text-[10px] text-emerald-700 font-medium">
                             {formatINR(it.overtimePay)}
                           </span>
@@ -689,16 +606,16 @@ export function PayrollReviewStep({
                         <span className="text-slate-400">&mdash;</span>
                       )}
                     </TableCell>
-                    <TableCell className="text-xs font-medium">
+                    <TableCell data-label="Gross" className="text-xs font-medium">
                       {formatINR(it.grossEarnings)}
                     </TableCell>
-                    <TableCell className="text-xs text-slate-700">
+                    <TableCell data-label="Deductions" className="text-xs text-slate-700">
                       {formatINR(it.totalDeductions)}
                     </TableCell>
-                    <TableCell className="text-xs font-bold text-emerald-700">
+                    <TableCell data-label="Take-home" className="text-xs font-bold text-emerald-700">
                       {formatINR(it.netPay)}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell data-label="Status" className="text-right">
                       <span
                         className="inline-flex items-center justify-end"
                         title={

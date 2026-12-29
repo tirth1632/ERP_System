@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { QuotationStatus } from "@prisma/client";
 import { toast } from "sonner";
 import {
@@ -216,8 +216,8 @@ export function QuotationsTab({
   const [creating, setCreating] = useState(false);
 
   const defaultValidDate = () => {
-    const d = new Date();
-    d.setDate(d.getDate() + 15);
+    const d = new Date(Date.now() + 330 * 60_000);
+    d.setUTCDate(d.getUTCDate() + 15);
     return d.toISOString().slice(0, 10);
   };
 
@@ -253,6 +253,7 @@ export function QuotationsTab({
   );
 
   // Preview dialog
+  const previewRequest = useRef(0);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [preview, setPreview] = useState<QuotationDetailDTO | null>(null);
@@ -334,7 +335,10 @@ export function QuotationsTab({
 
   function handleSelectParty(target: string) {
     if (!target) {
-      setForm((prev) => ({ ...prev, linkTarget: "", leadId: "", customerId: "" }));
+      setForm((prev) => ({
+        ...prev, linkTarget: "", leadId: "", customerId: "", partyName: "",
+        partyGstin: "", partyStateCode: masters.company.stateCode || "24", billingAddress: "",
+      }));
       return;
     }
     if (target.startsWith("cust:")) {
@@ -453,19 +457,27 @@ export function QuotationsTab({
   }
 
   async function openPreview(id: string) {
+    const request = ++previewRequest.current;
+    setPreview(null);
     setPreviewOpen(true);
     setPreviewLoading(true);
     try {
       const res = await fetch(`/api/crm/quotations/${id}`, { cache: "no-store" });
       const data = await res.json();
+      if (request !== previewRequest.current) return;
       if (!res.ok) {
         toast.error(data.error || "Failed to load quotation");
         setPreviewOpen(false);
         return;
       }
       setPreview(data.quotation);
+    } catch {
+      if (request === previewRequest.current) {
+        toast.error("Could not load quotation. Try again.");
+        setPreviewOpen(false);
+      }
     } finally {
-      setPreviewLoading(false);
+      if (request === previewRequest.current) setPreviewLoading(false);
     }
   }
 
@@ -485,9 +497,7 @@ export function QuotationsTab({
       onQuotationsChange(
         quotations.map((q) => (q.id === id ? { ...q, status } : q))
       );
-      if (preview?.id === id) {
-        setPreview({ ...preview, status });
-      }
+      setPreview(current => current?.id === id ? { ...current, status } : current);
       toast.success(`Quotation marked ${QUOTATION_STATUS_META[status].label}`);
       void onSyncAll();
     } finally {
@@ -537,6 +547,7 @@ export function QuotationsTab({
               setForm((prev) => ({
                 ...prev,
                 linkTarget: "",
+                assignedToId: masters.assignees[0]?.id ?? "",
                 leadId: "",
                 customerId: "",
                 partyName: "",
@@ -722,6 +733,17 @@ export function QuotationsTab({
                   ))}
                 </Select>
               </div>
+              {permissions.canAssignOwner && (
+                <div className="space-y-1">
+                  <Label>Quotation owner</Label>
+                  <Select value={form.assignedToId}
+                    onChange={(e) => setForm({ ...form, assignedToId: e.target.value })}>
+                    {masters.assignees.map(owner => (
+                      <option key={owner.id} value={owner.id}>{owner.name}</option>
+                    ))}
+                  </Select>
+                </div>
+              )}
               <div className="space-y-1">
                 <Label>Valid Until *</Label>
                 <Input
@@ -742,6 +764,16 @@ export function QuotationsTab({
                   <option value="SENT">Send / Issue</option>
                   <option value="DRAFT">Save as Draft</option>
                 </Select>
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <Label htmlFor="quote-billing">Billing address</Label>
+                <Textarea id="quote-billing" rows={2} maxLength={500} value={form.billingAddress}
+                  onChange={(e) => setForm({ ...form, billingAddress: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="quote-notes">Internal notes</Label>
+                <Textarea id="quote-notes" rows={2} maxLength={2000} value={form.notes}
+                  onChange={(e) => setForm({ ...form, notes: e.target.value })} />
               </div>
             </div>
 
@@ -929,9 +961,9 @@ export function QuotationsTab({
             <div className="space-y-4">
               <DialogHeader>
                 <div className="flex flex-wrap items-center gap-2 pr-6">
-                  <span className="font-mono text-sm font-bold text-amber-700">
+                  <DialogTitle className="font-mono text-sm font-bold text-amber-700">
                     {preview.quoteNumber}
-                  </span>
+                  </DialogTitle>
                   <Badge variant={QUOTATION_STATUS_META[preview.status].variant}>
                     {QUOTATION_STATUS_META[preview.status].label}
                   </Badge>
@@ -943,6 +975,8 @@ export function QuotationsTab({
                   {preview.partyName} &bull; {preview.partyState} ({preview.partyStateCode}) &bull;{" "}
                   Valid until {formatDateIN(preview.validUntil)}
                 </DialogDescription>
+                {preview.billingAddress && <p className="whitespace-pre-wrap text-sm">{preview.billingAddress}</p>}
+                {preview.notes && <p className="whitespace-pre-wrap text-sm">Internal notes: {preview.notes}</p>}
               </DialogHeader>
 
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">

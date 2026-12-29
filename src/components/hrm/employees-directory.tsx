@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { DocumentChecklist } from "./document-checklist";
 import {
   ColumnDef,
   flexRender,
@@ -39,24 +40,33 @@ import {
 } from "@/components/hrm/employee-bar-card";
 import { AddEmployeeWizard, HrmMastersData } from "@/components/hrm/add-employee-wizard";
 
+export interface DirectoryPage {
+  employees: EmployeeRowItem[];
+  pagination: { total: number; totalPages: number };
+}
+
 export function EmployeesDirectory({
+  initialData,
   masters,
   canCreate,
   canEdit,
   onNavigateTab,
 }: {
+  initialData?: DirectoryPage;
   masters: HrmMastersData;
   canCreate: boolean;
   canEdit: boolean;
   onNavigateTab: (tab: string) => void;
 }) {
   const [viewMode, setViewMode] = useState<"bar" | "table">("bar");
-  const [loading, setLoading] = useState(true);
-  const [employees, setEmployees] = useState<EmployeeRowItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(!initialData);
+  const [employees, setEmployees] = useState<EmployeeRowItem[]>(initialData?.employees ?? []);
+  const [total, setTotal] = useState(initialData?.pagination.total ?? 0);
+  const [totalPages, setTotalPages] = useState(initialData?.pagination.totalPages ?? 1);
 
   const [search, setSearch] = useState("");
+  const [branch, setBranch] = useState("");
+  const [failed, setFailed] = useState(false);
   const [departmentId, setDepartmentId] = useState("");
   const [status, setStatus] = useState<EmployeeStatus | "ALL">("ALL");
   const [workLocationId, setWorkLocationId] = useState("");
@@ -66,8 +76,13 @@ export function EmployeesDirectory({
   );
   const [page, setPage] = useState(1);
 
+  const request = useRef<AbortController | null>(null);
   const fetchEmployees = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
+    setFailed(false);
     try {
       const qs = new URLSearchParams({
         page: String(page),
@@ -77,27 +92,53 @@ export function EmployeesDirectory({
         employmentType,
       });
       if (search.trim()) qs.set("search", search.trim());
+      if (branch) qs.set("orgBranchId",branch);
       if (departmentId) qs.set("departmentId", departmentId);
       if (workLocationId) qs.set("workLocationId", workLocationId);
 
-      const res = await fetch(`/api/hrm/employees?${qs.toString()}`, { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch(`/api/hrm/employees?${qs.toString()}`, { cache: "no-store", signal: controller.signal });
+      if (!res.ok) throw new Error("Directory unavailable");
       const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (page > (data.pagination?.totalPages ?? 1)) {
+        setPage(data.pagination?.totalPages ?? 1);
+        return;
+      }
       setEmployees(data.employees ?? []);
       setTotal(data.pagination?.total ?? 0);
       setTotalPages(data.pagination?.totalPages ?? 1);
+    } catch {
+      if (!controller.signal.aborted) {
+        setFailed(true);
+        setEmployees([]);
+        setTotal(0);
+        setTotalPages(1);
+        toast.error("Could not refresh the employee list.");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [page, sortBy, status, employmentType, search, departmentId, workLocationId]);
+  }, [page, sortBy, status, employmentType, search, departmentId, workLocationId, branch]);
 
+  const initialFetch = useRef(initialData ? fetchEmployees : null);
+  const previousSearch = useRef(search);
   useEffect(() => {
-    const t = setTimeout(fetchEmployees, 180);
-    return () => clearTimeout(t);
-  }, [fetchEmployees]);
+    const typing = previousSearch.current !== search;
+    previousSearch.current = search;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (initialFetch.current !== fetchEmployees) {
+      initialFetch.current = null;
+      if (typing) timer = setTimeout(fetchEmployees, 180);
+      else void fetchEmployees();
+    }
+    return () => {
+      clearTimeout(timer);
+      request.current?.abort();
+    };
+  }, [fetchEmployees, search]);
 
   useHrmLiveRefresh(() => void fetchEmployees(), { ignoreSource: "employees" });
-  void emitHrmLiveUpdate;
+
 
   function handleQuickAction(action: "attendance" | "leave", emp: EmployeeRowItem) {
     toast.info(`Opening ${action === "attendance" ? "Attendance" : "Leave"} for ${emp.fullName}`);
@@ -133,6 +174,10 @@ export function EmployeesDirectory({
       {
         header: "Department",
         cell: ({ row }) => row.original.department?.name ?? "—",
+      },
+      {
+        header: "Branch",
+        cell: ({ row }) => row.original.branch ?? "—",
       },
       {
         header: "Location",
@@ -176,6 +221,7 @@ export function EmployeesDirectory({
 
   return (
     <div className="space-y-4">
+      {canCreate && <DocumentChecklist masters={masters} refresh={fetchEmployees} />}
       {/* Toolbar: search, filters, view toggle, Add Employee */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -215,14 +261,18 @@ export function EmployeesDirectory({
             </div>
 
             {canCreate && (
-              <AddEmployeeWizard masters={masters} onCreated={fetchEmployees} />
+              <AddEmployeeWizard masters={masters} onCreated={() => { emitHrmLiveUpdate("employees"); void fetchEmployees(); }} />
             )}
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <Select aria-label="Branch" value={branch} onChange={e=>{setBranch(e.target.value); setPage(1)}}>
+            <option value="">All Branches</option>
+            {masters.branches?.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
+          </Select>
           <Select
-            value={departmentId}
+            aria-label="Employee department" value={departmentId}
             onChange={(e) => {
               setDepartmentId(e.target.value);
               setPage(1);
@@ -237,7 +287,7 @@ export function EmployeesDirectory({
           </Select>
 
           <Select
-            value={status}
+            aria-label="Employee status" value={status}
             onChange={(e) => {
               setStatus(e.target.value as EmployeeStatus | "ALL");
               setPage(1);
@@ -252,22 +302,22 @@ export function EmployeesDirectory({
           </Select>
 
           <Select
-            value={workLocationId}
+            aria-label="Employee location" value={workLocationId}
             onChange={(e) => {
               setWorkLocationId(e.target.value);
               setPage(1);
             }}
           >
             <option value="">All Locations</option>
-            {masters.workLocations.map((w) => (
+            {(masters.directoryLocations ?? masters.workLocations).map((w) => (
               <option key={w.id} value={w.id}>
-                {w.name}
+                {w.name}{"isActive" in w && !w.isActive ? " (inactive)" : ""}
               </option>
             ))}
           </Select>
 
           <Select
-            value={employmentType}
+            aria-label="Employee type" value={employmentType}
             onChange={(e) => {
               setEmploymentType(e.target.value as EmploymentType | "ALL");
               setPage(1);
@@ -280,10 +330,8 @@ export function EmployeesDirectory({
           </Select>
 
           <Select
-            value={sortBy}
-            onChange={(e) =>
-              setSortBy(e.target.value as "empCode" | "fullName" | "joiningDate" | "department")
-            }
+            aria-label="Employee sort" value={sortBy}
+            onChange={(e) => {setSortBy(e.target.value as typeof sortBy); setPage(1)}}
           >
             <option value="empCode">Sort: Emp Code</option>
             <option value="fullName">Sort: Name</option>
@@ -303,7 +351,7 @@ export function EmployeesDirectory({
             />
           ))}
         </div>
-      ) : employees.length === 0 ? (
+      ) : failed ? <div role="alert">Employee directory unavailable. <Button onClick={() => void fetchEmployees()}>Retry</Button></div> : employees.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
           <p className="text-sm font-medium text-slate-700">No employees match your filters.</p>
           <p className="text-xs text-slate-500 mt-1">
@@ -353,7 +401,7 @@ export function EmployeesDirectory({
       {/* Pagination */}
       <div className="flex items-center justify-between text-xs text-slate-500 px-1">
         <span>
-          Showing page {page} of {totalPages} ({total} total employees)
+          Showing page {page} of {totalPages} ({total} total {total === 1 ? "employee" : "employees"})
         </span>
         <div className="flex items-center gap-2">
           <Button

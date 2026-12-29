@@ -1,11 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 const HEARTBEAT_INTERVAL_MS = 120_000;
-const TELEMETRY_THROTTLE_MS = 20_000;
-const LAST_SENT_STORAGE_KEY = "joyus_loc_last_sent_ms";
-
 interface NavigatorBatteryManager extends EventTarget {
   level: number;
   charging: boolean;
@@ -103,11 +100,11 @@ async function readClientTelemetry(): Promise<{
       } else if (eff === "2G" || eff === "SLOW-2G") {
         signalBars = 1;
       } else {
-        signalBars = 3;
+        signalBars = null;
       }
     } else if (typeof navigator.onLine === "boolean") {
       networkType = navigator.onLine ? "Online" : "Offline";
-      signalBars = navigator.onLine ? 3 : 0;
+      signalBars = navigator.onLine ? null : 0;
     }
   } catch {
     networkType = null;
@@ -131,142 +128,75 @@ async function readClientTelemetry(): Promise<{
 }
 
 export function PostLoginLocationTracker({ userId }: { userId: string }) {
+  const [available, setAvailable] = useState("");
+  const [sharing, setSharing] = useState("");
+  const [notice, setNotice] = useState("");
   useEffect(() => {
-    if (typeof window === "undefined" || !("geolocation" in navigator)) {
-      return;
-    }
-
-    let cancelled = false;
-    let lastBatteryPct: number | null = null;
-    let lastChargingState: boolean | null = null;
-    let batteryRef: NavigatorBatteryManager | null = null;
-    let connRef: NavigatorNetworkInfo | null = null;
-    const loginSessionKey = `joyus_loc_login_${userId}`;
-
-    const captureAndSend = (eventType: "LOGIN" | "HEARTBEAT") => {
-      if (cancelled) return;
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          if (cancelled) return;
-          try {
-            const telemetry = await readClientTelemetry();
-            lastBatteryPct = telemetry.batteryLevel;
-            lastChargingState = telemetry.isCharging;
-            const res = await fetch("/api/hrm/attendance/tracking", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                latitude: pos.coords.latitude,
-                longitude: pos.coords.longitude,
-                accuracyMeters: Math.round(pos.coords.accuracy),
-                eventType,
-                deviceInfo: navigator.userAgent.slice(0, 140),
-                deviceType: telemetry.deviceType,
-                batteryLevel: telemetry.batteryLevel,
-                isCharging: telemetry.isCharging,
-                networkType: telemetry.networkType,
-                signalBars: telemetry.signalBars,
-              }),
-            });
-            if (res.ok) {
-              try {
-                sessionStorage.setItem(LAST_SENT_STORAGE_KEY, String(Date.now()));
-                if (eventType === "LOGIN") {
-                  sessionStorage.setItem(loginSessionKey, "1");
-                }
-              } catch {
-                // Ignore storage quota errors
-              }
-            }
-          } catch {
-            // Silent retry on next interval
-          }
-        },
-        () => {
-          // Permission denied or GPS unavailable; fail silently without disturbing UX
-        },
-        { enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000 }
-      );
-    };
-
-    const handleLiveHardwareChange = () => {
-      let prev = 0;
+    if (!navigator.geolocation) return;
+    let sequence = 0;
+    let previous = "";
+    async function sync() {
+      const token = ++sequence;
+      if (document.hidden) return;
       try {
-        prev = Number(sessionStorage.getItem(LAST_SENT_STORAGE_KEY) || 0);
-      } catch {
-        prev = 0;
-      }
-      if (Date.now() - prev < TELEMETRY_THROTTLE_MS) return;
-
-      if (batteryRef) {
-        const nextPct = Math.round(batteryRef.level * 100);
-        const nextCharge = Boolean(batteryRef.charging);
-        if (
-          lastBatteryPct === null ||
-          Math.abs(nextPct - lastBatteryPct) >= 1 ||
-          nextCharge !== lastChargingState
-        ) {
-          captureAndSend("HEARTBEAT");
+        const response = await fetch("/api/hrm/attendance/tracking?session=1", { cache: "no-store" });
+        const session = response.ok ? await response.json() : null;
+        if (token !== sequence || document.hidden) return;
+        if (!session?.active) {
+          setAvailable("");
+          setSharing("");
+          setNotice("");
           return;
         }
-      }
-      captureAndSend("HEARTBEAT");
-    };
-
-    readClientTelemetry().then((t) => {
-      if (cancelled) return;
-      batteryRef = t.batteryManager;
-      connRef = t.connection;
-      batteryRef?.addEventListener("levelchange", handleLiveHardwareChange);
-      batteryRef?.addEventListener("chargingchange", handleLiveHardwareChange);
-      connRef?.addEventListener("change", handleLiveHardwareChange);
-    });
-
-    let alreadySentLogin = false;
-    let lastSentMs = 0;
-    try {
-      alreadySentLogin = sessionStorage.getItem(loginSessionKey) === "1";
-      lastSentMs = Number(sessionStorage.getItem(LAST_SENT_STORAGE_KEY) || 0);
-    } catch {
-      alreadySentLogin = false;
+        const key = userId + ":" + session.started;
+        setAvailable(key);
+        if (sharing !== key) {
+          setNotice("Share GPS, battery level and network quality with your admin every two minutes while this page is visible and you are checked in?");
+          return;
+        }
+        setNotice("Work location tracking active");
+        navigator.geolocation.getCurrentPosition(async pos => {
+          if (token !== sequence || document.hidden) return;
+          try {
+            const { batteryLevel, isCharging, networkType, signalBars, deviceType } = await readClientTelemetry();
+            if (token !== sequence || document.hidden) return;
+            const res = await fetch("/api/hrm/attendance/tracking", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                latitude: pos.coords.latitude, longitude: pos.coords.longitude,
+                accuracyMeters: Math.round(pos.coords.accuracy), batteryLevel, isCharging, networkType, signalBars, deviceType,
+                eventType: previous === session.started ? "HEARTBEAT" : "LOGIN",
+              }),
+            });
+            if (sequence !== token) return;
+            if (res.ok) previous = session.started;
+            else setNotice(res.status === 403 ? "" : "Location sync unavailable");
+          } catch { if (token === sequence) setNotice("Location sync unavailable"); }
+        }, () => {
+          if (token === sequence) setNotice("Work location unavailable · Check GPS permission");
+        }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
+      } catch { if (token === sequence && sharing) setNotice("Location sync unavailable"); }
     }
-
-    if (!alreadySentLogin) {
-      captureAndSend("LOGIN");
-    } else if (Date.now() - lastSentMs >= HEARTBEAT_INTERVAL_MS) {
-      captureAndSend("HEARTBEAT");
-    }
-
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        captureAndSend("HEARTBEAT");
-      }
-    }, HEARTBEAT_INTERVAL_MS);
-
-    const onFocusOrVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      let prev = 0;
-      try {
-        prev = Number(sessionStorage.getItem(LAST_SENT_STORAGE_KEY) || 0);
-      } catch {
-        prev = 0;
-      }
-      if (Date.now() - prev >= HEARTBEAT_INTERVAL_MS) {
-        captureAndSend("HEARTBEAT");
-      }
-    };
-
-    document.addEventListener("visibilitychange", onFocusOrVisible);
-
+    void sync();
+    const interval = window.setInterval(sync, HEARTBEAT_INTERVAL_MS);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("attendance-session", sync);
+    window.addEventListener("online", sync);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onFocusOrVisible);
-      batteryRef?.removeEventListener("levelchange", handleLiveHardwareChange);
-      batteryRef?.removeEventListener("chargingchange", handleLiveHardwareChange);
-      connRef?.removeEventListener("change", handleLiveHardwareChange);
+      sequence++;
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("attendance-session", sync);
+      window.removeEventListener("online", sync);
     };
-  }, [userId]);
-
-  return null;
+  }, [userId, sharing]);
+  return notice ? (
+    <div role="status" className="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-teal-50 p-3 text-sm text-teal-900">
+      <span>{notice}</span>
+      {available && <button type="button" className="font-semibold underline"
+        onClick={() => setSharing(sharing === available ? "" : available)}>
+        {sharing === available ? "Stop sharing" : "Share for this session"}
+      </button>}
+    </div>
+  ) : null;
 }

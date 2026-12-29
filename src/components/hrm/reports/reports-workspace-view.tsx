@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -58,9 +58,13 @@ const INITIAL_FILTERS: ReportFilterState = {
 };
 
 export function ReportsWorkspaceView({
+  scheduleOnly = false,
+  finance = false,
   initialSubtab,
   navSeq,
 }: {
+  scheduleOnly?: boolean;
+  finance?: boolean;
   initialSubtab?: ReportTabKey;
   navSeq?: number;
 } = {}) {
@@ -77,7 +81,9 @@ export function ReportsWorkspaceView({
   const [saveViewName, setSaveViewName] = useState("");
   const [showSaveView, setShowSaveView] = useState(false);
 
+  const latestRequest = useRef(0);
   const loadReports = useCallback(async () => {
+    const id = ++latestRequest.current;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -97,17 +103,22 @@ export function ReportsWorkspaceView({
         throw new Error("FORBIDDEN");
       }
       const json = (await res.json()) as ReportsWorkspacePayload & { error?: string };
+      if (id !== latestRequest.current) return;
       if (!res.ok) throw new Error(json.error || "Failed to load HR Analytics");
       setData(json);
-      if (!json.allowedTabs.includes(subTab)) {
-        setSubTab(json.allowedTabs[0] ?? "OVERVIEW");
-      }
+      const allowed = json.allowedTabs.filter(key => scheduleOnly
+        ? key === "SCHEDULED_REPORTS"
+        : key !== "SCHEDULED_REPORTS" && finance === ["PAYROLL_COST", "EXPENSES"].includes(key));
+      if (!allowed.length) throw new Error("FORBIDDEN");
+      setSubTab(current => allowed.includes(current) ? current : allowed[0]);
     } catch (e) {
+      if (id !== latestRequest.current) return;
+      setData(null);
       setErrorMsg(e instanceof Error ? e.message : "Failed to load reports");
     } finally {
-      setLoading(false);
+      if (id === latestRequest.current) setLoading(false);
     }
-  }, [filters, subTab]);
+  }, [filters, finance, scheduleOnly]);
 
   useEffect(() => {
     void loadReports();
@@ -173,7 +184,7 @@ export function ReportsWorkspaceView({
     return (
       <Card>
         <CardContent className="py-12 text-center text-sm text-slate-500">
-          Loading Read-Only HR Analytics &amp; Reports...
+          {finance ? "Loading financial reports…" : "Loading HR reports…"}
         </CardContent>
       </Card>
     );
@@ -188,6 +199,8 @@ export function ReportsWorkspaceView({
       </Card>
     );
   }
+
+  if (scheduleOnly) return <ReportsBuilderAndSchedules mode="SCHEDULED_REPORTS" data={data} filters={filters} onReload={loadReports} />;
 
   const exportKey = subTab === "CUSTOM_REPORTS" || subTab === "SCHEDULED_REPORTS" ? "OVERVIEW" : subTab;
   const exportBaseQs = new URLSearchParams({
@@ -205,13 +218,13 @@ export function ReportsWorkspaceView({
       <div className="rounded-lg border bg-white p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge variant="info">Role Scope: {data.role}</Badge>
+            {!finance && <Badge variant="info">{data.role.replaceAll("_"," ")}</Badge>}
             <Badge variant="secondary">Period: {data.rangeLabel}</Badge>
             <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
               <Clock className="h-3 w-3" /> Data as of {data.dataAsOf.slice(0, 16).replace("T", " ")} UTC
             </span>
             {data.isProvisional && (
-              <Badge variant="warning">Provisional (Includes Draft / Unresolved Data)</Badge>
+              <Badge variant="warning">Includes draft or unresolved data</Badge>
             )}
           </div>
 
@@ -227,12 +240,12 @@ export function ReportsWorkspaceView({
               </a>
             </Button>
             <Button size="sm" variant="outline" onClick={() => void queueBackgroundExport()}>
-              Queue Job
+              Export in background
             </Button>
             <Button size="sm" variant="outline" onClick={() => setShowSaveView((v) => !v)}>
               <BookmarkPlus className="h-3.5 w-3.5 mr-1" /> Save View
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void loadReports()} disabled={loading}>
+            <Button size="sm" variant="outline" aria-label="Refresh report" onClick={() => void loadReports()} disabled={loading}>
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
@@ -349,7 +362,7 @@ export function ReportsWorkspaceView({
       {/* Role-Filtered 12 Sub-Tabs */}
       <Tabs value={subTab} onValueChange={(v) => setSubTab(v as ReportTabKey)} className="space-y-4">
         <TabsList className="flex flex-wrap h-auto gap-1 bg-slate-100 p-1">
-          {data.allowedTabs.map((key) => (
+          {data.allowedTabs.filter(key => key !== "SCHEDULED_REPORTS" && finance === ["PAYROLL_COST","EXPENSES"].includes(key)).map((key) => (
             <TabsTrigger key={key} value={key} className="text-xs">
               {TAB_LABELS[key]}
             </TabsTrigger>
@@ -386,7 +399,7 @@ export function ReportsWorkspaceView({
                 <p className="text-[11px] text-slate-500">Δ {data.overview.kpis.absenteeismPct.delta.pctChange}% vs prev</p>
               </CardHeader>
             </Card>
-            {data.canSeeSalary && (
+            {finance && data.canSeeSalary && (
               <>
                 <Card className="cursor-pointer hover:border-amber-400" onClick={() => setSubTab("PAYROLL_COST")}>
                   <CardHeader className="pb-1">

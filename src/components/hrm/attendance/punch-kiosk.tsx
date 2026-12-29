@@ -49,6 +49,7 @@ export function PunchKiosk({
   const [lastGps, setLastGps] = useState<{ lat: number; lng: number; acc: number } | null>(null);
   const [offlineQueue, setOfflineQueue] = useState<OfflinePunchPayload[]>([]);
   const [syncingOffline, setSyncingOffline] = useState(false);
+  const [rejectedPunch, setRejectedPunch] = useState<OfflinePunchPayload | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
     tone: "success" | "warning" | "error";
     title: string;
@@ -63,7 +64,7 @@ export function PunchKiosk({
   }, []);
 
   const syncOfflineQueue = useCallback(async () => {
-    const queue = await getOfflinePunchQueue();
+    const queue = (await getOfflinePunchQueue()).filter(item => item.payload.employeeId === employeeId);
     setOfflineQueue(queue);
     if (queue.length === 0 || (typeof navigator !== "undefined" && !navigator.onLine)) return;
 
@@ -77,36 +78,44 @@ export function PunchKiosk({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(item.payload),
           });
-          if (res.ok || res.status === 400) {
-            await clearOfflinePunchById(item.id);
-            syncedCount += 1;
+          const result = await res.json();
+          if (!res.ok || !["SUCCESS", "FLAGGED_SUCCESS", "DUPLICATE_IGNORED"].includes(result.outcome)) {
+            if (res.status === 400 || res.ok) setRejectedPunch(item);
+            toast.error(result.error || result.message || "Offline punch not accepted. Check attendance before retrying.");
+            break;
           }
+          await clearOfflinePunchById(item.id);
+          setRejectedPunch(null);
+          syncedCount += 1;
         } catch {
+          toast.error("Unable to reach the PC. The punch is still queued.");
           break;
         }
       }
       const remaining = await getOfflinePunchQueue();
-      setOfflineQueue(remaining);
+      setOfflineQueue(remaining.filter(item => item.payload.employeeId === employeeId));
       if (syncedCount > 0) {
         toast.success(
-          `Synced ${syncedCount} offline punch(es) — flagged OFFLINE_PUNCH_SYNCED for manager approval.`
+          `Confirmed ${syncedCount} offline punch(es). Check attendance for any pending reviews.`
         );
+        window.dispatchEvent(new Event("attendance-session"));
         onSuccess();
       }
     } finally {
       setSyncingOffline(false);
     }
-  }, [onSuccess]);
+  }, [employeeId, onSuccess]);
+
+  useEffect(() => () => stopCamera(), [stopCamera]);
 
   useEffect(() => {
-    getOfflinePunchQueue().then(setOfflineQueue);
+    getOfflinePunchQueue().then(items => setOfflineQueue(items.filter(item => item.payload.employeeId === employeeId)));
     const onOnline = () => void syncOfflineQueue();
     window.addEventListener("online", onOnline);
     return () => {
       window.removeEventListener("online", onOnline);
-      stopCamera();
     };
-  }, [stopCamera, syncOfflineQueue]);
+  }, [employeeId, syncOfflineQueue]);
 
   async function ensureCamera(): Promise<boolean> {
     if (cameraReady && streamRef.current) return true;
@@ -226,7 +235,7 @@ export function PunchKiosk({
 
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         const queued = await enqueueOfflinePunch(payload);
-        setOfflineQueue(queued);
+        setOfflineQueue(queued.filter(item => item.payload.employeeId === employeeId));
         stopCamera();
         setStatusBanner({
           tone: "warning",
@@ -247,7 +256,7 @@ export function PunchKiosk({
         });
       } catch {
         const queued = await enqueueOfflinePunch(payload);
-        setOfflineQueue(queued);
+        setOfflineQueue(queued.filter(item => item.payload.employeeId === employeeId));
         stopCamera();
         setStatusBanner({
           tone: "warning",
@@ -289,6 +298,8 @@ export function PunchKiosk({
           detail: data.message,
         });
         toast.info(data.message);
+        window.dispatchEvent(new Event("attendance-session"));
+        onSuccess();
         return;
       }
 
@@ -332,6 +343,7 @@ export function PunchKiosk({
         toast.success(data.message);
       }
 
+      window.dispatchEvent(new Event("attendance-session"));
       onSuccess();
     } catch (err) {
       setPermissionHelp((err as Error).message);
@@ -349,10 +361,10 @@ export function PunchKiosk({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <CardTitle className="text-base text-white">
-              Face + GPS Attendance Punch
+              Face attendance
             </CardTitle>
             <CardDescription className="text-slate-300 text-xs">
-              {employeeName} &bull; Server-enforced IST timestamp &bull; Multi-sample GPS &amp; device telemetry
+              {employeeName} &bull; GPS and device details recorded at punch time (IST)
             </CardDescription>
           </div>
           <Badge variant={isCheckIn ? "info" : "warning"}>
@@ -378,6 +390,14 @@ export function PunchKiosk({
               <RefreshCw className={`h-3.5 w-3.5 ${syncingOffline ? "animate-spin" : ""}`} />
               Sync Now
             </Button>
+              {rejectedPunch && rejectedPunch.id === offlineQueue[0].id && (
+                <Button type="button" size="sm" variant="outline" disabled={syncingOffline} onClick={async () => {
+                  if (!window.confirm("Discard this rejected punch from the phone? Use Attendance Corrections if the punch is missing on the PC.")) return;
+                  await clearOfflinePunchById(rejectedPunch.id);
+                  setOfflineQueue(queue => queue.filter(entry => entry.id !== rejectedPunch.id));
+                  setRejectedPunch(null);
+                }}>Discard rejected punch · {new Date(rejectedPunch.queuedAt).toLocaleString("en-IN")}</Button>
+              )}
           </div>
         )}
 

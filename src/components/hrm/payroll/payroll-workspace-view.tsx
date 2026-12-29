@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { PayrollRunStatus } from "@prisma/client";
 import {
@@ -15,7 +15,7 @@ import {
   Loader2,
   Search,
   Sparkles,
-  Users,
+
 } from "lucide-react";
 import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatDateIN, formatINR } from "@/lib/utils";
@@ -105,7 +105,8 @@ export function PayrollWorkspaceView({
 
   const [topView, setTopView] = useState<PayrollTopView>("monthly");
   const [step, setStep] = useState<PayrollStep>(1);
-  const [stepSyncedRunKey, setStepSyncedRunKey] = useState<string>("");
+  const stepSyncedRunKey = useRef("");
+  const setStepSyncedRunKey = (key: string) => { stepSyncedRunKey.current = key; };
   const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
 
@@ -130,7 +131,8 @@ export function PayrollWorkspaceView({
   const [offCycleLabel, setOffCycleLabel] = useState("");
 
   const [paidModalOpen, setPaidModalOpen] = useState(false);
-  const [paymentDate, setPaymentDate] = useState(now.toISOString().slice(0, 10));
+  const today = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+  const [paymentDate, setPaymentDate] = useState(today);
   const [paymentRef, setPaymentRef] = useState("");
   const [skippedPreview, setSkippedPreview] = useState<Array<{
     empCode: string;
@@ -141,17 +143,17 @@ export function PayrollWorkspaceView({
 
   void actorEmployeeId;
 
+  const refreshId = useRef(0);
   const loadWorkspace = useCallback(async () => {
+    const id = ++refreshId.current;
     setLoading(true);
     try {
       const res = await fetch(`/api/hrm/payroll?month=${month}&year=${year}`, {
         cache: "no-store",
       });
       const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.error || "Failed to load payroll workspace");
-        return;
-      }
+      if (id !== refreshId.current) return;
+      if (!res.ok) throw new Error(data.error || "Failed to load payroll workspace");
       setWorkspace(data);
       if (data.settings?.payslipPasswordMode) {
         setPwModeExport(data.settings.payslipPasswordMode);
@@ -169,14 +171,18 @@ export function PayrollWorkspaceView({
       );
 
       const syncKey = `${month}-${year}-${preferred?.id ?? "none"}-${preferred?.status ?? "none"}`;
-      if (stepSyncedRunKey !== syncKey) {
+      if (stepSyncedRunKey.current !== syncKey) {
         setStepSyncedRunKey(syncKey);
         setStep(getDefaultStepForRun(preferred));
       }
+    } catch (error) {
+      if (id !== refreshId.current) return;
+      setWorkspace(null);
+      toast.error(error instanceof Error ? error.message : "Failed to load payroll");
     } finally {
-      setLoading(false);
+      if (id === refreshId.current) setLoading(false);
     }
-  }, [month, year, stepSyncedRunKey]);
+  }, [month, year]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -327,7 +333,7 @@ export function PayrollWorkspaceView({
     }
   }
 
-  if (loading && !workspace) {
+  if (loading && (!workspace || workspace.month !== month || workspace.year !== year)) {
     return (
       <Card>
         <CardContent className="p-8 flex items-center justify-center gap-2 text-sm text-slate-500">
@@ -337,60 +343,13 @@ export function PayrollWorkspaceView({
     );
   }
 
-  if (!workspace) return null;
+  if (!workspace) return <Button onClick={() => void loadWorkspace()}>Retry loading payroll</Button>;
 
   const { permissions } = workspace;
 
   // Non-Accountant / Non-HR roles (Manager headcount-only + Employee own payslips only)
   if (!permissions.isAccountantOrHr) {
-    return (
-      <div className="space-y-4">
-        {permissions.isManagerHeadcountOnly && workspace.managerHeadcountSummary && (
-          <Card className="border-blue-200 bg-blue-50/40">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base flex items-center gap-2">
-                <Users className="h-4 w-4 text-blue-700" />
-                Manager Team Headcount Summary ({MONTH_OPTIONS.find((x) => x.m === month)?.label}{" "}
-                {year})
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Headcount-only visibility (salary data is hidden for Manager role).
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="rounded-lg bg-white border border-slate-200 p-3">
-                <p className="text-slate-400">Team Headcount</p>
-                <p className="text-xl font-bold text-slate-900">
-                  {workspace.managerHeadcountSummary.totalTeamHeadcount}
-                </p>
-              </div>
-              <div className="rounded-lg bg-white border border-slate-200 p-3">
-                <p className="text-slate-400">Approved Overtime Staff</p>
-                <p className="text-xl font-bold text-blue-700">
-                  {workspace.managerHeadcountSummary.employeesWithApprovedOt}
-                </p>
-              </div>
-              <div className="rounded-lg bg-white border border-slate-200 p-3">
-                <p className="text-slate-400">Staff with Leave Days</p>
-                <p className="text-xl font-bold text-amber-700">
-                  {workspace.managerHeadcountSummary.employeesWithLeaveDays}
-                </p>
-              </div>
-              <div className="rounded-lg bg-white border border-slate-200 p-3 space-y-0.5">
-                <p className="text-slate-400">By Department</p>
-                {workspace.managerHeadcountSummary.byDepartment.map((d) => (
-                  <p key={d.department} className="font-semibold">
-                    {d.department}: {d.headcount}
-                  </p>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        <MyPayslipsAndDeclarationsView workspace={workspace} onReload={loadWorkspace} />
-      </div>
-    );
+    return <MyPayslipsAndDeclarationsView workspace={workspace} onReload={loadWorkspace} />;
   }
 
   const allRuns = workspace.runs ?? [];
@@ -468,7 +427,7 @@ export function PayrollWorkspaceView({
       {/* Top Bar: Strictly 3 Screens + Subtle Standard Rules Link */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5">
         <div
-          className="inline-flex rounded-lg bg-slate-100 p-1 gap-1"
+          className="inline-flex flex-wrap rounded-lg bg-slate-100 p-1 gap-1"
           role="tablist"
           aria-label="Payroll screens"
         >
@@ -653,6 +612,7 @@ export function PayrollWorkspaceView({
                 <button
                   key={st.step}
                   type="button"
+                  aria-current={isCurrent ? "step" : undefined}
                   disabled={!canOpenStep}
                   onClick={() => canOpenStep && setStep(st.step)}
                   className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors ${
@@ -1078,6 +1038,7 @@ export function PayrollWorkspaceView({
               <Label>Payment Date</Label>
               <Input
                 type="date"
+                max={today}
                 value={paymentDate}
                 onChange={(e) => setPaymentDate(e.target.value)}
               />
@@ -1097,7 +1058,7 @@ export function PayrollWorkspaceView({
             </Button>
             <Button
               type="button"
-              disabled={busy || !activeRun}
+              disabled={busy || !activeRun || !paymentDate || paymentDate > today || paymentRef.trim().length < 2}
               onClick={() =>
                 activeRun &&
                 void runTransition(activeRun.id, "MARK_PAID", { paymentDate, paymentRef })

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { LeadStage, Priority, CustomerType, ActivityType, FollowUpStatus } from "@prisma/client";
 import { toast } from "sonner";
 import {
@@ -112,6 +112,7 @@ export function LeadsTab({
   const [search, setSearch] = useState("");
   const [stageFilter, setStageFilter] = useState<string>("ACTIVE");
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
+  const [websiteOnly, setWebsiteOnly] = useState(false);
 
   // Create Lead modal
   const [addOpen, setAddOpen] = useState(false);
@@ -120,6 +121,7 @@ export function LeadsTab({
 
   // Detail modal
   const [detailOpen, setDetailOpen] = useState(false);
+  const detailRequest = useRef(0);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<LeadDetailDTO | null>(null);
   const [editing, setEditing] = useState(false);
@@ -156,19 +158,21 @@ export function LeadsTab({
   });
   const [savingFu, setSavingFu] = useState(false);
 
+  const bySource = useMemo(() => websiteOnly
+    ? leads.filter(lead => lead.source?.label === "Website") : leads, [leads, websiteOnly]);
   const stageCounts = useMemo(() => {
-    const counts: Record<string, number> = { ALL: leads.length, ACTIVE: 0 };
+    const counts: Record<string, number> = { ALL: bySource.length, ACTIVE: 0 };
     for (const st of STAGE_ORDER) counts[st] = 0;
-    for (const l of leads) {
+    for (const l of bySource) {
       counts[l.stage] = (counts[l.stage] ?? 0) + 1;
       if (l.stage !== "WON" && l.stage !== "LOST") counts.ACTIVE++;
     }
     return counts;
-  }, [leads]);
+  }, [bySource]);
 
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return leads.filter((l) => {
+    return bySource.filter((l) => {
       if (stageFilter === "ACTIVE") {
         if (l.stage === "WON" || l.stage === "LOST") return false;
       } else if (stageFilter !== "ALL" && l.stage !== stageFilter) {
@@ -183,10 +187,12 @@ export function LeadsTab({
         (l.company ?? "").toLowerCase().includes(q) ||
         l.leadNumber.toLowerCase().includes(q) ||
         l.phone.includes(q) ||
+        l.email?.toLowerCase().includes(q) ||
+        l.notes?.toLowerCase().includes(q) ||
         (l.city ?? "").toLowerCase().includes(q)
       );
     });
-  }, [leads, search, stageFilter, priorityFilter]);
+  }, [bySource, search, stageFilter, priorityFilter]);
 
   function toggleProduct(
     current: string[],
@@ -229,6 +235,8 @@ export function LeadsTab({
 
   async function openLeadDetail(id: string) {
     setDetailOpen(true);
+    const request = ++detailRequest.current;
+    setDetail(null);
     setDetailLoading(true);
     setEditing(false);
     setConfirmDelete(false);
@@ -237,6 +245,7 @@ export function LeadsTab({
     try {
       const res = await fetch(`/api/crm/leads/${id}`, { cache: "no-store" });
       const data = await res.json();
+      if (request !== detailRequest.current) return;
       if (!res.ok) {
         toast.error(data.error || "Failed to load lead");
         setDetailOpen(false);
@@ -263,16 +272,22 @@ export function LeadsTab({
         notes: l.notes ?? "",
       });
       const defaultDue = new Date(Date.now() + 24 * 60 * 60 * 1000);
-      defaultDue.setHours(11, 0, 0, 0);
+      defaultDue.setTime(defaultDue.getTime() + 330 * 60000);
+      defaultDue.setUTCHours(11, 0, 0, 0);
       setFuForm({
         title: `Follow up with ${l.name}`,
-        dueAt: new Date(defaultDue.getTime() - defaultDue.getTimezoneOffset() * 60000)
+        dueAt: defaultDue
           .toISOString()
           .slice(0, 16),
         notes: "",
       });
+    } catch {
+      if (request === detailRequest.current) {
+        toast.error("Could not load this record. Try again.");
+        setDetailOpen(false);
+      }
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   }
 
@@ -430,7 +445,7 @@ export function LeadsTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: fuForm.title,
-          dueAt: new Date(fuForm.dueAt).toISOString(),
+          dueAt: new Date(fuForm.dueAt + "+05:30").toISOString(),
           notes: fuForm.notes || null,
           leadId: detail.id,
           assignedToId: detail.assignedTo?.id ?? null,
@@ -483,10 +498,14 @@ export function LeadsTab({
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search lead, company, phone, city..."
+                placeholder="Search leads, email, inquiry text…"
                 className="pl-9"
               />
             </div>
+            <Button type="button" variant={websiteOnly ? "default" : "outline"}
+              aria-pressed={websiteOnly} onClick={() => setWebsiteOnly(value => !value)}>
+              Website inquiries
+            </Button>
             <Select
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value)}
@@ -625,7 +644,7 @@ export function LeadsTab({
                 >
                   <div className="text-right">
                     <p className="text-sm font-semibold text-slate-900">
-                      {lead.estimatedValue ? formatINR(lead.estimatedValue) : "—"}
+                      {lead.estimatedValue != null ? formatINR(lead.estimatedValue) : "—"}
                     </p>
                     <p className="text-[11px] text-slate-500">
                       {lead.estimatedQty || formatDateIN(lead.updatedAt)}
@@ -682,6 +701,7 @@ export function LeadsTab({
                     </TableCell>
                     <TableCell>
                       <p className="font-medium text-slate-900">{lead.name}</p>
+                      {lead.source?.label === "Website" && <p className="text-xs text-blue-700">Website</p>}
                       {lead.company && <p className="text-xs text-slate-500">{lead.company}</p>}
                     </TableCell>
                     <TableCell className="text-xs">{lead.phone}</TableCell>
@@ -695,7 +715,7 @@ export function LeadsTab({
                       <Badge variant={pr.variant}>{pr.label}</Badge>
                     </TableCell>
                     <TableCell className="text-right font-medium">
-                      {lead.estimatedValue ? formatINR(lead.estimatedValue) : "—"}
+                      {lead.estimatedValue != null ? formatINR(lead.estimatedValue) : "—"}
                     </TableCell>
                     <TableCell className="text-xs">{lead.assignedTo?.name ?? "Unassigned"}</TableCell>
                   </TableRow>
@@ -848,6 +868,11 @@ export function LeadsTab({
                   onChange={(e) => setAddForm({ ...addForm, estimatedValue: e.target.value })}
                   placeholder="250000"
                 />
+              </div>
+              <div className="space-y-1">
+                <Label>WhatsApp number</Label>
+                <Input type="tel" value={addForm.whatsappNumber}
+                  onChange={(e) => setAddForm({ ...addForm, whatsappNumber: e.target.value })} />
               </div>
             </div>
 
@@ -1185,7 +1210,69 @@ export function LeadsTab({
                         </Select>
                       </div>
                     )}
+                    <div className="space-y-1">
+                      <Label>WhatsApp number</Label>
+                      <Input type="tel" value={editForm.whatsappNumber}
+                        onChange={(e) => setEditForm({ ...editForm, whatsappNumber: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Customer Type</Label>
+                      <Select
+                        value={editForm.customerType}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, customerType: e.target.value as CustomerType })
+                        }
+                      >
+                        {(Object.keys(CUSTOMER_TYPE_LABELS) as CustomerType[]).map((ct) => (
+                          <option key={ct} value={ct}>
+                            {CUSTOMER_TYPE_LABELS[ct]}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Lead Source</Label>
+                      <Select
+                        value={editForm.sourceId}
+                        onChange={(e) => setEditForm({ ...editForm, sourceId: e.target.value })}
+                      >
+                        <option value="">Select source...</option>
+                        {masters.leadSources.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
                   </div>
+                  {masters.products.length > 0 && (
+                    <div className="space-y-1.5">
+                      <Label>Interested Products</Label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {masters.products.map((p) => {
+                          const selected = editForm.productIds.includes(p.id);
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() =>
+                                toggleProduct(editForm.productIds, p.id, (next) =>
+                                  setEditForm({ ...editForm, productIds: next })
+                                )
+                              }
+                              className={`rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                                selected
+                                  ? "border-amber-600 bg-amber-50 text-amber-800"
+                                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              {p.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="space-y-1">
                     <Label>Notes</Label>
                     <Textarea
@@ -1211,7 +1298,7 @@ export function LeadsTab({
                     <div>
                       <p className="text-slate-400">Est. Value</p>
                       <p className="font-semibold text-slate-900 mt-0.5">
-                        {detail.estimatedValue ? formatINR(detail.estimatedValue) : "—"}
+                        {detail.estimatedValue != null ? formatINR(detail.estimatedValue) : "—"}
                       </p>
                     </div>
                     <div>
@@ -1233,7 +1320,7 @@ export function LeadsTab({
                       </p>
                     </div>
                     {detail.notes && (
-                      <div className="col-span-2 sm:col-span-4 border-t border-slate-100 pt-2 text-slate-600">
+                        <div className="col-span-2 sm:col-span-4 whitespace-pre-wrap [overflow-wrap:anywhere] border-t border-slate-100 pt-2 text-slate-600">
                         {detail.notes}
                       </div>
                     )}
@@ -1249,7 +1336,7 @@ export function LeadsTab({
                         Follow-ups ({detail.followUps.length})
                       </TabsTrigger>
                       <TabsTrigger value="history">
-                        Quotes &amp; History ({detail.quotations.length})
+                        {permissions.canReadQuotes ? `Quotes (${detail.quotations.length}) & History` : "History"}
                       </TabsTrigger>
                     </TabsList>
 
@@ -1338,7 +1425,7 @@ export function LeadsTab({
                               className="sm:col-span-2"
                             />
                             <Input
-                              type="datetime-local"
+                              aria-label="Due date and time (IST)" type="datetime-local"
                               required
                               value={fuForm.dueAt}
                               onChange={(e) => setFuForm({ ...fuForm, dueAt: e.target.value })}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { toast } from "sonner";
 import {
@@ -59,6 +59,9 @@ interface EmployeeTrackItem extends TrackingMapEmployeePoint {
   phone: string | null;
   department: { id: string; name: string } | null;
   workLocation: { id: string; name: string } | null;
+  checkInAt?: string;
+  checkOutAt?: string;
+  minutes: number | null;
   pingCountToday: number;
   lastPing: (TrackingMapEmployeePoint["lastPing"] &
     TelemetryFields & {
@@ -105,12 +108,12 @@ const LIVE_BADGE_STYLE: Record<
     dotClass: "bg-blue-500",
   },
   IDLE: {
-    label: "TRACKED TODAY",
+    label: "TRACKED",
     badgeClass: "bg-amber-100 text-amber-800 border-amber-300",
     dotClass: "bg-amber-500",
   },
   OFFLINE: {
-    label: "NO SIGNAL",
+    label: "NOT LIVE",
     badgeClass: "bg-slate-100 text-slate-500 border-slate-200",
     dotClass: "bg-slate-400",
   },
@@ -157,7 +160,7 @@ function BatteryPill({
   );
 }
 
-function TowerSignalPill({
+function NetworkQuality({
   bars,
   networkType,
   deviceType,
@@ -178,13 +181,13 @@ function TowerSignalPill({
       : "bg-slate-300";
   const isMobile = deviceType?.toLowerCase().includes("mobile");
   const DeviceIcon = isMobile ? Smartphone : Laptop;
-  const netLabel = networkType || (activeBars > 0 ? "Signal" : "No Signal");
+  const netLabel = networkType || (activeBars > 0 ? "Signal" : "Unavailable");
   const devLabel = deviceType || "Device";
 
   return (
     <span
       className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700"
-      title={`Tower / Signal: ${activeBars}/4 • ${netLabel} on ${devLabel}`}
+      title={`Estimated network quality: ${activeBars}/4 • ${netLabel} on ${devLabel}`}
     >
       <DeviceIcon className="h-3 w-3 text-slate-500 shrink-0" />
       <span className="inline-flex items-end gap-[1.5px] h-3" aria-label={`Signal ${activeBars} of 4`}>
@@ -206,15 +209,18 @@ function TowerSignalPill({
 }
 
 export function EmployeeTrackingView() {
-  const [date] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => new Date(Date.now()+19800000).toISOString().slice(0, 10));
   const [search, setSearch] = useState("");
+  const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<TrackingApiResponse | null>(null);
   const [selectedEmpId, setSelectedEmpId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
 
+  const currentRequest = useRef(0);
   const loadTracking = useCallback(
     async (silent = false) => {
+      const seq = ++currentRequest.current;
       if (!silent) setLoading(true);
       try {
         const sp = new URLSearchParams({ date });
@@ -222,11 +228,11 @@ export function EmployeeTrackingView() {
           cache: "no-store",
         });
         if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          toast.error(err.error || "Failed to load tracking data");
-          return;
+          throw new Error("Tracking data unavailable");
         }
         const payload: TrackingApiResponse = await res.json();
+        if (seq !== currentRequest.current) return;
+        setFailed(false);
         setData(payload);
         setSelectedEmpId((prev) => {
           if (prev && payload.employees.some((e) => e.employeeId === prev)) {
@@ -235,8 +241,14 @@ export function EmployeeTrackingView() {
           const firstTracked = payload.employees.find((e) => e.lastPing !== null);
           return firstTracked?.employeeId ?? payload.employees[0]?.employeeId ?? null;
         });
+      } catch {
+        if (seq === currentRequest.current) {
+          setFailed(true);
+          setData(null);
+          toast.error("Tracking data unavailable");
+        }
       } finally {
-        if (!silent) setLoading(false);
+        if (seq === currentRequest.current) setLoading(false);
       }
     },
     [date]
@@ -248,10 +260,10 @@ export function EmployeeTrackingView() {
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      loadTracking(true);
+      if (!document.hidden && date === new Date(Date.now()+19800000).toISOString().slice(0,10)) void loadTracking(true);
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [loadTracking]);
+  }, [loadTracking, date]);
 
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -267,28 +279,41 @@ export function EmployeeTrackingView() {
   }, [data, search]);
 
   const selectedEmployee = useMemo(() => {
-    const all = data?.employees ?? [];
     return (
-      all.find((e) => e.employeeId === selectedEmpId) ??
+      filteredEmployees.find((e) => e.employeeId === selectedEmpId) ??
       filteredEmployees[0] ??
       null
     );
-  }, [data, selectedEmpId, filteredEmployees]);
+  }, [selectedEmpId, filteredEmployees]);
 
   const summary = data?.summary;
+  const trail = selectedEmployee?.trail ?? [];
+  const km = trail.slice(1).reduce((sum, b, index) => {
+    const a = trail[index];
+    const rad = Math.PI / 180;
+    const h = Math.sin((b.latitude-a.latitude)*rad/2)**2 +
+      Math.cos(a.latitude*rad)*Math.cos(b.latitude*rad)*Math.sin((b.longitude-a.longitude)*rad/2)**2;
+    return sum + 12742 * Math.asin(Math.sqrt(Math.min(h, 1)));
+  }, 0);
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-4 text-sm">
+        <label>Work date <input className="rounded border p-2" type="date" value={date} onChange={e=>{if(e.target.value && e.target.value!==date){setData(null);setDate(e.target.value)}}} /></label>
+        {selectedEmployee && <span>{selectedEmployee.fullName} · {trail.length > 1 ? km.toFixed(2) + " km estimated from GPS samples" : "Insufficient route data"}</span>}
+        <span className="text-slate-500">Network quality is estimated. Gaps may occur when the browser is closed or hidden.</span>
+      </div>
+      {failed && <p role="alert" className="text-red-700">Tracking data unavailable. <button className="underline" onClick={() => void loadTracking()}>Retry</button></p>}
       {/* 4 Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className={failed ? "hidden" : "phone-metrics grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"}>
         <Card className="border-emerald-200/80">
           <CardContent className="p-4 flex items-center justify-between">
             <div>
-              <p className="text-xs font-medium text-slate-500">Live Active Now (≤15m)</p>
+              <p className="text-xs font-medium text-slate-500">Live now (≤3 min)</p>
               <p className="text-2xl font-bold text-emerald-700 mt-0.5">
                 {summary?.liveNowCount ?? 0}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Real-time active sessions</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Active sessions on this date</p>
             </div>
             <div className="h-9 w-9 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center">
               <Radio className="h-4 w-4" />
@@ -299,7 +324,7 @@ export function EmployeeTrackingView() {
         <Card className="border-blue-200/80">
           <CardContent className="p-4 flex items-center justify-between">
             <div>
-              <p className="text-xs font-medium text-slate-500">Employees Tracked Today</p>
+              <p className="text-xs font-medium text-slate-500">Employees tracked</p>
               <p className="text-2xl font-bold text-blue-700 mt-0.5">
                 {summary?.trackedTodayCount ?? 0}{" "}
                 <span className="text-sm font-normal text-slate-400">
@@ -317,11 +342,11 @@ export function EmployeeTrackingView() {
         <Card className="border-purple-200/80">
           <CardContent className="p-4 flex items-center justify-between">
             <div>
-              <p className="text-xs font-medium text-slate-500">Post-Login Captures</p>
+              <p className="text-xs font-medium text-slate-500">Employees who started sharing</p>
               <p className="text-2xl font-bold text-purple-700 mt-0.5">
                 {summary?.loginCapturesToday ?? 0}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Locations captured at login</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">First GPS sample received</p>
             </div>
             <div className="h-9 w-9 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center">
               <LogIn className="h-4 w-4" />
@@ -336,7 +361,7 @@ export function EmployeeTrackingView() {
               <p className="text-2xl font-bold text-amber-700 mt-0.5">
                 {summary?.totalPingsToday ?? 0}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">All GPS breadcrumbs today</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Recorded GPS samples</p>
             </div>
             <div className="h-9 w-9 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
               <Route className="h-4 w-4" />
@@ -359,7 +384,7 @@ export function EmployeeTrackingView() {
             <div className="relative">
               <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
-                placeholder="Filter by employee name, code, area..."
+                placeholder="Search name, code, department or area"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="pl-8 text-xs"
@@ -411,7 +436,8 @@ export function EmployeeTrackingView() {
                           variant="outline"
                           className={`text-[10px] shrink-0 ${style.badgeClass}`}
                         >
-                          {style.label}
+                          {emp.liveStatus !== "OFFLINE" ? style.label :
+                            emp.checkOutAt ? "CHECKED OUT" : emp.lastPing ? "HISTORY" : "NO GPS DATA"}
                         </Badge>
                       </div>
 
@@ -426,7 +452,7 @@ export function EmployeeTrackingView() {
                           </p>
                           <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500 pl-5">
                             <span>
-                              Login: <strong>{fmtTime(emp.loginPing?.capturedAt)}</strong> &bull;
+                              In {fmtTime(emp.checkInAt)} · Out {fmtTime(emp.checkOutAt)} · {emp.minutes == null ? "Duration unavailable" : Math.floor(emp.minutes / 60) + "h " + (emp.minutes % 60) + "m"} &bull;
                               Last: <strong>{fmtTime(emp.lastPing.capturedAt)}</strong>
                             </span>
                             <span className="font-medium text-blue-700">
@@ -441,7 +467,7 @@ export function EmployeeTrackingView() {
                                 level={emp.lastPing.batteryLevel}
                                 charging={emp.lastPing.isCharging}
                               />
-                              <TowerSignalPill
+                              <NetworkQuality
                                 bars={emp.lastPing.signalBars}
                                 networkType={emp.lastPing.networkType}
                                 deviceType={emp.lastPing.deviceType}
@@ -474,7 +500,7 @@ export function EmployeeTrackingView() {
                     : "Company Live Tracking Map"}
                 </CardTitle>
                 <CardDescription>
-                  Click any map pin or employee row to inspect post-login movement trail.
+                  Click any map pin or employee row to inspect work session movement trail.
                 </CardDescription>
               </div>
               {selectedEmployee?.lastPing && (
@@ -498,7 +524,7 @@ export function EmployeeTrackingView() {
             </CardContent>
           </Card>
 
-          {/* Dropdown Menu Card for Post-Login Location History + Battery & Tower Telemetry */}
+          {/* Dropdown Menu Card for Work Session Location History + Battery & Tower Telemetry */}
           <Card className="overflow-hidden">
             <button
               type="button"
@@ -510,7 +536,7 @@ export function EmployeeTrackingView() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Clock className="h-4 w-4 text-amber-600 shrink-0" />
                   <span className="text-sm font-semibold text-slate-900">
-                    Post-Login Location History
+                    Work Session Location History
                     {selectedEmployee
                       ? ` — ${selectedEmployee.fullName} (${selectedEmployee.empCode})`
                       : ""}
@@ -520,7 +546,7 @@ export function EmployeeTrackingView() {
                   </Badge>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Click to {historyOpen ? "collapse" : "expand"} chronological login &amp; heartbeat coordinates, battery percentage, and device tower signal.
+                  Click to {historyOpen ? "collapse" : "expand"} work session coordinates, newest first, battery percentage, and device estimated network quality.
                 </p>
               </div>
 
@@ -543,7 +569,7 @@ export function EmployeeTrackingView() {
                   </p>
                 ) : selectedEmployee.trail.length === 0 ? (
                   <p className="text-xs text-slate-500 py-4 text-center">
-                    No location pings captured for {selectedEmployee.fullName} on {date}. Locations are logged automatically as soon as the employee logs in with location access enabled.
+                    No location pings captured for {selectedEmployee.fullName} on {date}. Locations are logged automatically only during an enabled, consented attendance session.
                   </p>
                 ) : (
                   <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
@@ -565,7 +591,7 @@ export function EmployeeTrackingView() {
                               }
                             >
                               {pt.eventType === "LOGIN"
-                                ? "LOGIN CAPTURE"
+                                ? "SESSION START"
                                 : idx === 0
                                 ? "LATEST LOCATION"
                                 : pt.eventType}
@@ -574,7 +600,7 @@ export function EmployeeTrackingView() {
                               {formatDateTimeIN(pt.capturedAt)}
                             </span>
                             <BatteryPill level={pt.batteryLevel} charging={pt.isCharging} />
-                            <TowerSignalPill
+                            <NetworkQuality
                               bars={pt.signalBars}
                               networkType={pt.networkType}
                               deviceType={pt.deviceType}
@@ -606,13 +632,13 @@ export function EmployeeTrackingView() {
             )}
           </Card>
 
-          {/* Device Battery & Tower Signal Card — right BELOW Post-Login Location History */}
+          {/* Device Battery & Network Quality Card — right BELOW Work Session Location History */}
           {selectedEmployee && (
             <Card>
               <CardHeader className="pb-2.5">
                 <CardTitle className="text-sm font-semibold flex items-center justify-between gap-2">
                   <span>
-                    Device Battery &amp; Tower Signal &mdash; {selectedEmployee.fullName}
+                    Device Battery &amp; Network Quality &mdash; {selectedEmployee.fullName}
                   </span>
                   {selectedEmployee.lastPing && (
                     <span className="text-[11px] font-normal text-slate-500">
@@ -677,13 +703,13 @@ export function EmployeeTrackingView() {
                       )}
                     </div>
 
-                    {/* Mobile / Laptop Tower Signal Box */}
+                    {/* Mobile / Laptop Network Quality Box */}
                     <div className="rounded-lg border border-slate-200 p-3 bg-slate-50/60 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-slate-600">
-                          Tower &amp; Network Signal
+                          Estimated network quality
                         </span>
-                        <TowerSignalPill
+                        <NetworkQuality
                           bars={selectedEmployee.lastPing.signalBars}
                           networkType={selectedEmployee.lastPing.networkType}
                           deviceType={selectedEmployee.lastPing.deviceType}
@@ -692,6 +718,11 @@ export function EmployeeTrackingView() {
                       <p className="text-xs font-semibold text-slate-900">
                         {selectedEmployee.lastPing.networkType || "Network status not reported"}
                       </p>
+                      {selectedEmployee.lastPing.deviceType === "Android" && (
+                        <p className="break-words text-xs text-slate-600">
+                          Serving cell · {selectedEmployee.lastPing.deviceInfo || "Unavailable"}
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-500">
                         Device: <strong>{selectedEmployee.lastPing.deviceType || "Unknown"}</strong>{" "}
                         &bull; Signal Strength:{" "}

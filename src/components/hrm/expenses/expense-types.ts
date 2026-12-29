@@ -1,3 +1,5 @@
+import type { ExpenseLineMeta } from "@/modules/hrm/expenses/calculations";
+
 export interface ExpenseReceiptItem {
   url: string;
   fileName: string;
@@ -25,6 +27,9 @@ export interface ExpenseLineItem {
   gpsRefKm: number | null;
   perKmRate: number | null;
   cityTier: string | null;
+  noReceiptReason: string | null;
+  travelAdvanceId: string | null;
+  meta: ExpenseLineMeta | null;
   status: string;
   decisionReason: string | null;
   receipts: ExpenseReceiptItem[];
@@ -138,6 +143,7 @@ export interface ExpenseWorkspacePayload {
   actorHrmRole: string;
   canApproveManager: boolean;
   canApproveAccounts: boolean;
+  readOnly: boolean;
   canEditPolicies: boolean;
   dashboard: {
     cards: {
@@ -159,7 +165,17 @@ export interface ExpenseWorkspacePayload {
   masters: {
     employees: Array<{ id: string; empCode: string; fullName: string; grade: string }>;
     departments: Array<{ id: string; name: string }>;
-    fieldVisits: Array<{ id: string; employeeId: string; visitDate: string; customerName: string; address: string | null; customerId: string | null }>;
+    fieldVisits: Array<{
+      id: string;
+      employeeId: string;
+      visitDate: string;
+      customerName: string;
+      address: string | null;
+      customerId: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
+      gpsRefKm?: number | null;
+    }>;
     customers: Array<{ id: string; companyName: string; customerCode: string }>;
   };
   policy: {

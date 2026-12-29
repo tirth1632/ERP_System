@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FollowUpStatus } from "@prisma/client";
 import { toast } from "sonner";
 import {
@@ -65,8 +65,9 @@ export function FollowUpsTab({
 
   const defaultDue = () => {
     const d = new Date(Date.now() + 2 * 60 * 60 * 1000);
-    d.setMinutes(0, 0, 0);
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    d.setTime(d.getTime() + 330 * 60000);
+    d.setUTCMinutes(0, 0, 0);
+    return d.toISOString().slice(0, 16);
   };
 
   const [form, setForm] = useState({
@@ -77,8 +78,13 @@ export function FollowUpsTab({
     notes: "",
   });
 
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
   const counts = useMemo(() => {
-    const now = new Date();
     let due = 0;
     let pending = 0;
     let completed = 0;
@@ -91,17 +97,16 @@ export function FollowUpsTab({
       }
     }
     return { DUE: due, PENDING: pending, COMPLETED: completed, ALL: followUps.length };
-  }, [followUps]);
+  }, [followUps, now]);
 
   const visible = useMemo(() => {
-    const now = new Date();
     return followUps.filter((f) => {
       if (filter === "DUE") return isFollowUpDueTodayOrOverdue(f.dueAt, f.status, now);
       if (filter === "PENDING") return f.status === FollowUpStatus.PENDING;
       if (filter === "COMPLETED") return f.status === FollowUpStatus.COMPLETED;
       return true;
     });
-  }, [followUps, filter]);
+  }, [followUps, filter, now]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -117,7 +122,7 @@ export function FollowUpsTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: form.title,
-          dueAt: new Date(form.dueAt).toISOString(),
+          dueAt: new Date(form.dueAt + "+05:30").toISOString(),
           notes: form.notes || null,
           leadId,
           customerId,
@@ -377,7 +382,7 @@ export function FollowUpsTab({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label>Due Date &amp; Time *</Label>
+                <Label>Due date &amp; time (IST) *</Label>
                 <Input
                   type="datetime-local"
                   required

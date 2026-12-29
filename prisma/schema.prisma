@@ -12,10 +12,31 @@ datasource db {
 // ==========================================
 
 enum Role {
+  ADMIN
+  SALES_HEAD
+  PRODUCTION_HEAD
+  STORE_HEAD
+  EMPLOYEE
   SUPER_ADMIN
   SALES_MANAGER
   SALES_EXECUTIVE
   VIEWER
+}
+
+enum PermissionLevel {
+  FULL
+  EDIT
+  VIEW
+  OWN
+  ASSIGNED
+  NONE
+}
+
+enum DataScope {
+  ALL
+  TEAM
+  ASSIGNED
+  OWN
 }
 
 enum CustomerType {
@@ -100,15 +121,33 @@ enum SalesOrderStatus {
 // ==========================================
 
 model User {
-  id           String   @id @default(cuid())
-  name         String
-  email        String   @unique
-  passwordHash String
-  phone        String?
-  role         Role     @default(SALES_EXECUTIVE)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  stockMovements      StockMovement[]
+  id                  String    @id @default(cuid())
+  name                String
+  email               String    @unique
+  passwordHash        String
+  phone               String?
+  mobileNormalized    String?
+  role                Role      @default(EMPLOYEE)
+  roleCode            String    @default("EMPLOYEE")
+  isActive            Boolean   @default(true)
+  sessionVersion      Int       @default(1)
+  mustChangePassword  Boolean   @default(false)
+  inviteTokenHash     String?
+  inviteExpiresAt     DateTime?
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+  lastLoginAt         DateTime?
+  lastActivityAt      DateTime?
+  passwordChangedAt   DateTime?
+  twoFactorEnabled       Boolean   @default(false)
+  twoFactorSecretEnc     String?
+  orgBranchId            String?
+  orgBranch              OrgBranch? @relation("BranchUsers", fields: [orgBranchId], references: [id], onDelete: SetNull)
+  lastAccessReviewedAt   DateTime?
+  lastAccessReviewedById String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
   assignedLeads      Lead[]             @relation("LeadAssignee")
   createdLeads       Lead[]             @relation("LeadCreator")
@@ -125,8 +164,110 @@ model User {
   auditLogs          AuditLog[]              @relation("AuditActor")
   employee           Employee?
   locationTracks     EmployeeLocationTrack[]
+  updatedPermissions ModulePermission[]        @relation("PermUpdater")
+  permissionChanges  PermissionMatrixHistory[] @relation("PermChanger")
+  accessReviews      AccessReview[]            @relation("AccessReviewer")
+  requestedDocs      EmployeeDocumentRequest[] @relation("DocRequestedBy")
 
   @@index([role, isActive])
+  @@index([roleCode, isActive])
+  @@index([mobileNormalized])
+  @@index([orgBranchId])
+}
+
+model PortalRole {
+  code           String   @id
+  name           String
+  description    String?
+  defaultHrmRole HrmRole  @default(EMPLOYEE)
+  defaultScope   DataScope @default(OWN)
+  isSystem       Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  permissions ModulePermission[]
+  history     PermissionMatrixHistory[]
+}
+
+model ModulePermission {
+  id              String          @id @default(cuid())
+  roleCode        String
+  role            PortalRole      @relation(fields: [roleCode], references: [code], onDelete: Cascade)
+  moduleKey       String
+  moduleLabel     String
+  accessLevel     PermissionLevel @default(NONE)
+  scope           DataScope       @default(OWN)
+  notes           String?
+  constraintsJson Json?
+  sortOrder       Int             @default(0)
+  updatedById     String?
+  updatedBy       User?           @relation("PermUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt       DateTime        @updatedAt
+
+  @@unique([roleCode, moduleKey])
+  @@index([moduleKey])
+}
+
+model PermissionMatrixHistory {
+  id            String           @id @default(cuid())
+  roleCode      String
+  role          PortalRole       @relation(fields: [roleCode], references: [code], onDelete: Cascade)
+  moduleKey     String
+  moduleLabel   String
+  previousLevel PermissionLevel?
+  nextLevel     PermissionLevel
+  previousScope DataScope?
+  nextScope     DataScope
+  reason        String
+  changedById   String?
+  changedBy     User?            @relation("PermChanger", fields: [changedById], references: [id], onDelete: SetNull)
+  changedAt     DateTime         @default(now())
+
+  @@index([roleCode, moduleKey])
+  @@index([changedAt])
+}
+
+model OrgBranch {
+  id                   String    @id @default(cuid())
+  code                 String    @unique
+  name                 String
+  colorHex             String    @default("#f59e0b")
+  headRoleCode         String    @default("EMPLOYEE")
+  departmentId         String?
+  department           Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  headEmployeeId       String?
+  headEmployee         Employee? @relation("BranchHead", fields: [headEmployeeId], references: [id], onDelete: SetNull)
+  deputyEmployeeId     String?
+  deputyEmployee       Employee? @relation("BranchDeputy", fields: [deputyEmployeeId], references: [id], onDelete: SetNull)
+  actingHeadEmployeeId String?
+  actingHeadEmployee   Employee? @relation("BranchActingHead", fields: [actingHeadEmployeeId], references: [id], onDelete: SetNull)
+  actingFrom           DateTime? @db.Date
+  actingTo             DateTime? @db.Date
+  maxTeamSizeWarning   Int       @default(12)
+  sortOrder            Int       @default(0)
+  isActive             Boolean   @default(true)
+  isHidden             Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  employees Employee[] @relation("BranchEmployees")
+  users     User[]     @relation("BranchUsers")
+
+  @@index([sortOrder, isActive])
+}
+
+model AccessReview {
+  id           String   @id @default(cuid())
+  reviewedById String?
+  reviewedBy   User?    @relation("AccessReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt   DateTime @default(now())
+  nextDueAt    DateTime
+  notes        String?
+  itemsJson    Json
+
+  @@index([reviewedAt])
 }
 
 model CompanyProfile {
@@ -147,10 +288,15 @@ model CompanyProfile {
   logoUrl           String?
   quotePrefix       String   @default("JI/QT")
   financialYear     String   @default("2026-27")
-  quoteNextSeq      Int      @default(1)
-  quoteDefaultTerms String?  @db.Text
-  whatsappTemplates Json?
-  updatedAt         DateTime @updatedAt
+  quoteNextSeq            Int      @default(1)
+  quoteDefaultTerms       String?  @db.Text
+  whatsappTemplates       Json?
+  salesMaxDiscountPercent Decimal  @default(15) @db.Decimal(5, 2)
+  salesHeadCrmScope       String   @default("ALL") // ALL | TEAM
+  sessionTimeoutMinutes   Int      @default(480)
+  maxLoginFailures        Int      @default(5)
+  lockoutMinutes          Int      @default(15)
+  updatedAt               DateTime @updatedAt
 }
 
 model LookupOption {
@@ -423,6 +569,7 @@ model Product {
 }
 
 model ProductVariant {
+  stockMovements StockMovement[]
   id          String   @id @default(cuid())
   productId   String
   product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -440,6 +587,22 @@ model ProductVariant {
   salesOrderItems SalesOrderItem[]
 
   @@index([productId, isActive])
+}
+
+model StockMovement {
+  id        String         @id @default(cuid())
+  requestId String         @unique
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  kind      String
+  delta     Decimal        @db.Decimal(14, 3)
+  note      String
+  actorId   String
+  actor     User           @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  createdAt DateTime       @default(now())
+
+  @@index([variantId, createdAt])
+  @@index([createdAt])
 }
 
 // ==========================================
@@ -772,8 +935,9 @@ model Department {
   minStaffingPercent Int        @default(50)
   isActive           Boolean    @default(true)
   createdAt          DateTime   @default(now())
-  updatedAt          DateTime   @updatedAt
-  employees          Employee[] @relation("DepartmentEmployees")
+  updatedAt          DateTime    @updatedAt
+  employees          Employee[]  @relation("DepartmentEmployees")
+  orgBranches        OrgBranch[]
 }
 
 model WorkLocation {
@@ -852,7 +1016,22 @@ model Holiday {
 // HRM: EMPLOYEES & RECORDS
 // ==========================================
 
+model OvertimePlan {
+  id String @id @default(cuid())
+  employeeId String
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date DateTime @db.Date
+  minutes Int
+  reason String
+  status ApprovalStatus @default(PENDING)
+  reviewedBy String?
+  createdAt DateTime @default(now())
+  @@index([employeeId, date])
+}
+
 model Employee {
+  overtimePlans OvertimePlan[]
+  trackingEnabled Boolean @default(false)
   id                       String         @id @default(cuid())
   empCode                  String         @unique
   userId                   String?        @unique
@@ -899,6 +1078,9 @@ model Employee {
   shift                    Shift?         @relation(fields: [shiftId], references: [id], onDelete: SetNull)
   status                   EmployeeStatus @default(ACTIVE)
   hrmRole                  HrmRole        @default(EMPLOYEE)
+  orgBranchId              String?
+  orgBranch                OrgBranch?     @relation("BranchEmployees", fields: [orgBranchId], references: [id], onDelete: SetNull)
+  isDeputyHead             Boolean        @default(false)
   selfieRequiredOverride   Boolean?
   joiningDate              DateTime       @db.Date
   probationEndDate         DateTime?      @db.Date
@@ -914,6 +1096,7 @@ model Employee {
   updatedAt                DateTime             @updatedAt
 
   documents               EmployeeDocument[]
+  documentRequests        EmployeeDocumentRequest[]
   history                 EmploymentHistory[]
   faceTemplates           FaceTemplate[]
   faceReenrollRequests    FaceReenrollRequest[]      @relation("FaceReenrollEmployee")
@@ -945,10 +1128,14 @@ model Employee {
   devices                 EmployeeDevice[]
   faceAttempts            FaceAttemptLog[]
   locationTracks          EmployeeLocationTrack[]
+  headOfBranches          OrgBranch[]                @relation("BranchHead")
+  deputyOfBranches        OrgBranch[]                @relation("BranchDeputy")
+  actingHeadBranches      OrgBranch[]                @relation("BranchActingHead")
 
   @@index([departmentId, status, deletedAt])
   @@index([reportingManagerId])
   @@index([workLocationId])
+  @@index([orgBranchId])
   @@index([empGroup, status])
   @@index([fullName])
 }
@@ -967,6 +1154,37 @@ model EmployeeDocument {
   createdAt    DateTime         @default(now())
 
   @@index([employeeId, category])
+}
+
+enum DocRequestStatus {
+  VERIFIED
+  REJECTED
+  PENDING
+  SUBMITTED
+  CANCELLED
+}
+
+model EmployeeDocumentRequest {
+  id              String           @id @default(cuid())
+  employeeId      String
+  employee        Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  category        DocumentCategory
+  title           String
+  note            String?
+  dueDate         DateTime?        @db.Date
+  status          DocRequestStatus @default(PENDING)
+  requestedById   String?
+  requestedBy     User?            @relation("DocRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  requestedByName String?
+  reviewReason    String?
+  expiresOn       DateTime? @db.Date
+  remindedAt      DateTime?
+  fulfilledDocId  String?
+  fulfilledAt     DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([employeeId, status, createdAt])
 }
 
 model EmploymentHistory {
@@ -989,6 +1207,7 @@ model EmploymentHistory {
 // ==========================================
 
 model AttendanceRecord {
+  overtimeRejectedAt DateTime?
   id                      String           @id @default(cuid())
   employeeId              String
   employee                Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
@@ -1889,6 +2108,9 @@ model ExpenseClaimLine {
   gpsRefKm       Decimal?        @db.Decimal(8, 2)
   perKmRate      Decimal?        @db.Decimal(6, 2)
   cityTier       String?         // TIER_1 | TIER_2 | TIER_3
+  noReceiptReason String?
+  travelAdvanceId String?
+  metaJson       Json?           // Category-specific extras (places, hotel, dates, consignment, etc.)
   status         String          @default("PENDING") // PENDING | APPROVED | REDUCED | REJECTED
   decisionReason String?
   receiptsJson   Json?           // Array<{ url, fileName, fileHash, mimeType, size }>

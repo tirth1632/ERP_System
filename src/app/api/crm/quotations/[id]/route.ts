@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireApiAuth } from "@/lib/rbac";
+import { hasPermission, requireApiAuth } from "@/lib/rbac";
 import { getQuotationDetail, updateQuotationStatus } from "@/modules/crm/crm.service";
 import { updateQuotationSchema } from "@/modules/crm/validators";
 
@@ -11,6 +11,7 @@ export async function GET(
 ) {
   const { user, error } = await requireApiAuth("quotations:read");
   if (error) return error;
+  if (!hasPermission(user, "leads:read")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { id } = await context.params;
   const result = await getQuotationDetail(user, id);
@@ -30,6 +31,7 @@ export async function PATCH(
 ) {
   const { user, error } = await requireApiAuth("quotations:write");
   if (error) return error;
+  if (!hasPermission(user, "leads:read")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { id } = await context.params;
   const body = await request.json();

@@ -1,3 +1,4 @@
+import { adminEditSchema, validateMinutes, validateTimes } from "@/modules/hrm/attendance/admin-fields";
 import { AttendanceStatus, PunchType } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -54,22 +55,19 @@ const punchSchema = z.object({
   allowLowAccuracyFlag: z.boolean().optional(),
 });
 
-const adminEditSchema = z.object({
-  attendanceRecordId: z.string().min(1),
-  status: z.nativeEnum(AttendanceStatus),
-  checkInAt: z.string().optional().nullable(),
-  checkOutAt: z.string().optional().nullable(),
-  workMinutes: z.coerce.number().int().min(0).optional(),
-  overtimeMinutes: z.coerce.number().int().min(0).optional(),
-  remarks: z.string().max(500).optional().nullable(),
-  editReason: z.string().min(3, "Audit reason is required").max(500),
-});
-
 export async function GET(request: Request) {
   const { actor, error } = await requireHrmActor();
   if (error) return error;
 
   const { searchParams } = new URL(request.url);
+  if (!z.object({
+    date: z.string().date().optional(),
+    status: z.union([z.nativeEnum(AttendanceStatus), z.enum(["ALL", "OUTSIDE_GEOFENCE"])]).optional(),
+    month: z.coerce.number().int().min(1).max(12).optional(),
+    year: z.coerce.number().int().min(1900).max(9999).optional(),
+  }).safeParse(Object.fromEntries(searchParams)).success) {
+    return NextResponse.json({ error: "Invalid attendance filters" }, { status: 400 });
+  }
   try {
     const data = await listAttendanceOverview(actor, {
       date: searchParams.get("date") || undefined,
@@ -96,7 +94,7 @@ export async function POST(request: Request) {
   const { actor, error } = await requireHrmActor();
   if (error) return error;
 
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
   const parsed = punchSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -135,7 +133,7 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
   const parsed = adminEditSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -174,21 +172,29 @@ export async function PATCH(request: Request) {
     );
   }
 
+  const edit = parsed.data;
+  const checkInAt = edit.checkInAt === undefined ? existing.checkInAt : edit.checkInAt ? new Date(edit.checkInAt) : null;
+  const checkOutAt = edit.checkOutAt === undefined ? existing.checkOutAt : edit.checkOutAt ? new Date(edit.checkOutAt) : null;
+  const issue = validateTimes(existing.date, checkInAt, checkOutAt) ||
+    validateMinutes(edit.workMinutes ?? existing.workMinutes, edit.overtimeMinutes ?? existing.overtimeMinutes, checkInAt, checkOutAt);
+  if (issue) return NextResponse.json({ error: issue }, { status: 400 });
+  const changedOt = edit.overtimeMinutes !== undefined && edit.overtimeMinutes !== existing.overtimeMinutes;
   const updated = await prisma.attendanceRecord.update({
-    where: { id: existing.id },
+    where: { id: existing.id, updatedAt: edit.updatedAt ? new Date(edit.updatedAt) : existing.updatedAt },
     data: {
-      status: parsed.data.status,
-      checkInAt: parsed.data.checkInAt ? new Date(parsed.data.checkInAt) : existing.checkInAt,
-      checkOutAt: parsed.data.checkOutAt
-        ? new Date(parsed.data.checkOutAt)
-        : existing.checkOutAt,
+      status: edit.status, checkInAt, checkOutAt,
+      ...(changedOt ? { overtimeApproved: false, overtimeApprovedById: null, overtimeRejectedAt: null } : {}),
       workMinutes: parsed.data.workMinutes ?? existing.workMinutes,
       overtimeMinutes: parsed.data.overtimeMinutes ?? existing.overtimeMinutes,
       remarks: parsed.data.remarks ?? existing.remarks,
       editedById: actor.user.id,
       editReason: parsed.data.editReason.trim(),
     },
+  }).catch(error => {
+    if (error?.code === "P2025") return null;
+    throw error;
   });
+  if (!updated) return NextResponse.json({ error: "Attendance changed. Refresh before editing again." }, { status: 409 });
 
   // Automatically create MANUAL_EDIT_BY_ADMIN (and NOT_ENROLLED if applicable) via Flag Engine
   const overrides = await loadRuntimeRuleOverrides();
@@ -233,10 +239,13 @@ export async function PATCH(request: Request) {
     action: "UPDATE",
     entityType: "AttendanceRecord",
     entityId: updated.id,
-    before: { status: existing.status, workMinutes: existing.workMinutes },
+    before: { status: existing.status, workMinutes: existing.workMinutes, overtimeMinutes: existing.overtimeMinutes,
+      checkInAt: existing.checkInAt?.toISOString(), checkOutAt: existing.checkOutAt?.toISOString(), remarks: existing.remarks },
     after: {
       status: updated.status,
       workMinutes: updated.workMinutes,
+      overtimeMinutes: updated.overtimeMinutes,
+      checkInAt: updated.checkInAt?.toISOString(), checkOutAt: updated.checkOutAt?.toISOString(), remarks: updated.remarks,
       editReason: parsed.data.editReason.trim(),
     },
     request,

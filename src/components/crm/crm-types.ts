@@ -286,6 +286,7 @@ export interface CrmPermissions {
   canWriteCustomers: boolean;
   canDeleteCustomers: boolean;
   canWriteActivities: boolean;
+  canReadQuotes: boolean;
   canWriteQuotes: boolean;
   canAssignOwner: boolean;
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   calculateAdvanceSettlement,
   calculateHaversineKm,
+  calculateLodgingBreakdown,
   calculateMileageAmount,
   canActorApproveExpense,
   canPayExpenseClaim,
@@ -12,6 +13,7 @@ import {
   evaluateGradeAdjustedCategoryLimits,
   resolveEligiblePayrollMonthForClaim,
   shouldEscalateExpenseClaim,
+  validateExpenseSubmissionDraft,
 } from "@/modules/hrm/expenses/calculations";
 
 describe("Phase 6 Expenses & Reimbursements Pure Calculations & Policy Checks", () => {
@@ -137,5 +139,123 @@ describe("Phase 6 Expenses & Reimbursements Pure Calculations & Policy Checks", 
     ).toBe(false);
     expect(canPayExpenseClaim({ status: "PAID", paidAt: new Date(), payrollItemId: null }).allowed).toBe(false);
     expect(canPayExpenseClaim({ status: "APPROVED", paidAt: null, payrollItemId: null }).allowed).toBe(true);
+  });
+
+  it("computes lodging nights & per-night rate accurately", () => {
+    const lb = calculateLodgingBreakdown({
+      checkInDate: "2026-12-10",
+      checkOutDate: "2026-12-13",
+      totalAmount: 7500,
+    });
+    expect(lb.validDates).toBe(true);
+    expect(lb.nights).toBe(3);
+    expect(lb.perNightAmount).toBe(2500);
+
+    const invalid = calculateLodgingBreakdown({
+      checkInDate: "2026-12-13",
+      checkOutDate: "2026-12-12",
+      totalAmount: 2500,
+    });
+    expect(invalid.validDates).toBe(false);
+  });
+
+  it("blocks duplicate receipt reuse across claims and enforces category/receipt live validation", () => {
+    const refNow = new Date(Date.UTC(2026, 11, 16));
+    const policy = {
+      noReceiptLimit: 200,
+      claimWindowDays: 30,
+      distanceMismatchPercent: 30,
+    };
+
+    // 1. Receipt mandatory above Rs 200 & duplicate receipt hash blocked
+    const res1 = validateExpenseSubmissionDraft({
+      title: "Dealer Visit Dec 2026",
+      periodFrom: "2026-12-15",
+      periodTo: "2026-12-15",
+      employeeGrade: "L3",
+      policy,
+      referenceNow: refNow,
+      existingLines: [
+        {
+          lineDate: "2026-12-10",
+          amount: 500,
+          vendorName: "Hotel Prime",
+          category: "FOOD",
+          receiptHashes: ["hash-used-1"],
+          claimNumber: "EXP-2026-6001",
+        },
+      ],
+      lines: [
+        {
+          lineDate: "2026-12-15",
+          category: "FOOD",
+          amount: 450,
+          description: "Client lunch",
+          receipts: [],
+          meta: {}, // missing peopleCount & missing receipt > 200
+        },
+        {
+          lineDate: "2026-12-15",
+          category: "OTHER",
+          amount: 150,
+          description: "Emergency fastener",
+          noReceipt: true,
+          noReceiptReason: "Hardware stall without bill",
+          receipts: [{ fileHash: "hash-used-1", fileName: "bill.jpg" }],
+          meta: { explanation: "short" }, // < 10 chars
+        },
+      ],
+    });
+
+    expect(res1.valid).toBe(false);
+    expect(res1.lineIssues.some((i) => i.code === "MISSING_RECEIPT" && i.severity === "ERROR")).toBe(true);
+    expect(res1.lineIssues.some((i) => i.code === "FOOD_PEOPLE_REQUIRED")).toBe(true);
+    expect(res1.lineIssues.some((i) => i.code === "DUPLICATE_RECEIPT_HASH" && i.severity === "ERROR")).toBe(true);
+    expect(res1.lineIssues.some((i) => i.code === "OTHER_EXPLANATION_REQUIRED")).toBe(true);
+
+    // 2. Valid claim under Rs 200 with No Receipt + reason & Travel/Lodging/Courier/Fuel conditionals
+    const resValid = validateExpenseSubmissionDraft({
+      title: "Surat Tour",
+      periodFrom: "2026-12-14",
+      periodTo: "2026-12-15",
+      employeeGrade: "L3",
+      policy,
+      referenceNow: refNow,
+      fieldVisitGpsMap: { fv1: 20 },
+      lines: [
+        {
+          lineDate: "2026-12-15",
+          category: "PARKING_TOLL",
+          amount: 120,
+          description: "Bharuch toll gate",
+          noReceipt: true,
+          noReceiptReason: "Cash toll slip lost",
+          receipts: [],
+          meta: { routeOrLocation: "NH-48 Bharuch Toll Plaza" },
+        },
+        {
+          lineDate: "2026-12-15",
+          category: "FUEL",
+          amount: 400,
+          description: "Site fuel travel",
+          vehicleType: "CAR",
+          claimedKm: 40, // > 30% above 20km GPS ref -> WARN only, still valid
+          fieldVisitId: "fv1",
+          receipts: [{ fileHash: "hash-new-2", fileName: "pump.jpg" }],
+          meta: { startPlace: "Office", endPlace: "Customer Plant" },
+        },
+        {
+          lineDate: "2026-12-14",
+          category: "TRAVEL",
+          amount: 650,
+          description: "", // description is optional
+          receipts: [{ fileHash: "hash-new-3", fileName: "irctc.pdf" }],
+          meta: { from: "Ahmedabad", to: "Surat", bookingRef: "PNR-882910" },
+        },
+      ],
+    });
+
+    expect(resValid.valid).toBe(true);
+    expect(resValid.lineIssues.some((i) => i.code === "DISTANCE_MISMATCH" && i.severity === "WARN")).toBe(true);
   });
 });

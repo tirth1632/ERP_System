@@ -3,7 +3,6 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser, hasPermission } from "@/lib/rbac";
 import {
   DEFAULT_WHATSAPP_TEMPLATES,
-  getLookupOptions,
   getOrCreateCompanyProfile,
   WhatsAppTemplates,
 } from "@/modules/shared/services/settings.service";
@@ -14,13 +13,13 @@ export const dynamic = "force-dynamic";
 export default async function SettingsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  if (!hasPermission(user.role, "settings:read")) {
-    redirect("/");
+  if (user.mustChangePassword) redirect("/change-password");
+  if (user.roleCode !== "ADMIN" || user.isViewAsPreview || !hasPermission(user, "settings:read")) {
+    redirect("/forbidden");
   }
 
-  const [profile, lookups, users, auditLogs] = await Promise.all([
+  const [profile, users, auditLogs] = await Promise.all([
     getOrCreateCompanyProfile(),
-    getLookupOptions(),
     prisma.user.findMany({
       select: {
         id: true,
@@ -48,6 +47,7 @@ export default async function SettingsPage() {
     <SettingsClient
       initialProfile={{
         ...profile,
+        salesMaxDiscountPercent: Number(profile.salesMaxDiscountPercent ?? 15),
         whatsappTemplates: {
           leadIntro: templates.leadIntro ?? DEFAULT_WHATSAPP_TEMPLATES.leadIntro,
           quoteShare: templates.quoteShare ?? DEFAULT_WHATSAPP_TEMPLATES.quoteShare,
@@ -55,7 +55,6 @@ export default async function SettingsPage() {
           followUp: templates.followUp ?? DEFAULT_WHATSAPP_TEMPLATES.followUp,
         },
       }}
-      initialLookups={lookups}
       initialUsers={users.map((u) => ({
         ...u,
         createdAt: u.createdAt.toISOString(),
@@ -68,8 +67,9 @@ export default async function SettingsPage() {
         createdAt: l.createdAt.toISOString(),
         actor: l.actor,
       }))}
-      canEditSettings={hasPermission(user.role, "settings:write")}
-      canManageUsers={hasPermission(user.role, "users:manage")}
+      canEditSettings={hasPermission(user, "settings:write")}
+      canManageUsers={hasPermission(user, "users:manage")}
+      currentUserId={user.id}
     />
   );
 }

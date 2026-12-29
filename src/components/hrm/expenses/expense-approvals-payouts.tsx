@@ -1,5 +1,7 @@
 "use client";
 
+import { previewPayments } from "@/modules/hrm/expenses/payment-preview";
+
 import { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -42,6 +44,13 @@ import type {
   ExpenseWorkspacePayload,
 } from "@/components/hrm/expenses/expense-types";
 
+function canReview(data: ExpenseWorkspacePayload, item: { employeeId: string; status: string }) {
+  if (item.employeeId === data.actorEmployeeId) return false;
+  if (item.status === "PENDING_MANAGER") return data.canApproveManager;
+  if (item.status === "PENDING_ACCOUNTS") return data.canApproveAccounts;
+  return item.status === "PENDING_HR" && data.actorHrmRole === "HR_ADMIN";
+}
+
 export function ApprovalsSubtab({
   data,
   onReload,
@@ -56,7 +65,7 @@ export function ApprovalsSubtab({
   const [saving, setSaving] = useState(false);
 
   const pendingQueue = data.claims.filter(
-    (c) => c.status === "PENDING_MANAGER" || c.status === "PENDING_ACCOUNTS" || c.status === "PENDING_HR"
+    (c) => canReview(data, c)
   );
 
   const openInspector = (c: ExpenseClaimItem) => {
@@ -132,8 +141,8 @@ export function ApprovalsSubtab({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-semibold text-slate-900">Approval Queue ({pendingQueue.length})</h3>
-          <p className="text-xs text-slate-500">Stage 1: Manager &rarr; Stage 2: Accounts &rarr; Stage 3: HR (above {formatINR(data.policy.stage3ApprovalLimit)}). Self-approval is blocked.</p>
+          <h3 className="text-base font-semibold text-slate-900">Waiting for review ({pendingQueue.length})</h3>
+          <p className="text-xs text-slate-500">Managers review first, then Accounts. Claims over {formatINR(data.policy.stage3ApprovalLimit)} also need HR approval.</p>
         </div>
         {selectedIds.length > 0 && (
           <Button size="sm" onClick={bulkApprove} disabled={saving}>
@@ -144,7 +153,7 @@ export function ApprovalsSubtab({
 
       <Card>
         <CardContent className="pt-4">
-          <Table>
+          <Table className="joy-list">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-8"></TableHead>
@@ -160,7 +169,7 @@ export function ApprovalsSubtab({
               {pendingQueue.length === 0 ? (
                 <TableRow><TableCell colSpan={7} className="text-center text-slate-500 py-8">No pending claims in queue.</TableCell></TableRow>
               ) : pendingQueue.map((c) => {
-                const isClean = c.policyFlags.length === 0 && c.employeeId !== data.actorEmployeeId;
+                const isClean = !data.readOnly && c.policyFlags.length === 0 && c.employeeId !== data.actorEmployeeId;
                 return (
                   <TableRow key={c.id}>
                     <TableCell>
@@ -186,13 +195,13 @@ export function ApprovalsSubtab({
                       <div className="text-slate-500">Submitted: {c.submittedAt} {c.escalatedAt && <Badge variant="destructive" className="ml-1">Escalated</Badge>}</div>
                       {c.fieldVisit && <div className="text-teal-700">Visit: {c.fieldVisit.customerName} ({c.fieldVisit.visitDate})</div>}
                     </TableCell>
-                    <TableCell className="text-right font-semibold">{formatINR(c.amount)}</TableCell>
+                    <TableCell data-label="Amount" className="text-right font-semibold">{formatINR(c.amount)}</TableCell>
                     <TableCell className="text-xs">
                       {c.policyFlags.length === 0 ? <Badge variant="success">Clean</Badge> : (
                         <Badge variant="warning">{c.policyFlags.length} Flag(s)</Badge>
                       )}
                     </TableCell>
-                    <TableCell><Badge variant={CLAIM_STATUS_BADGE[c.status] || "secondary"}>{c.status}</Badge></TableCell>
+                    <TableCell><Badge variant={CLAIM_STATUS_BADGE[c.status] || "secondary"}>{c.status.replaceAll("_", " ").toLowerCase()}</Badge></TableCell>
                     <TableCell className="text-right">
                       <Button size="sm" variant="outline" onClick={() => openInspector(c)}>
                         <Eye className="mr-1 h-3.5 w-3.5" /> Review
@@ -288,13 +297,13 @@ export function ApprovalsSubtab({
               </div>
             </div>
           )}
-          <DialogFooter className="flex flex-wrap gap-2">
+          {!data.readOnly && <DialogFooter className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => submitDecision("SEND_BACK")} disabled={saving}>Send Back</Button>
             <Button variant="destructive" onClick={() => submitDecision("REJECT")} disabled={saving}>Reject Claim</Button>
             <Button onClick={() => submitDecision("APPROVE")} disabled={saving}>
               {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />} Approve Stage
             </Button>
-          </DialogFooter>
+          </DialogFooter>}
         </DialogContent>
       </Dialog>
     </div>
@@ -311,7 +320,7 @@ export function AdvancesSubtab({
   const [reqOpen, setReqOpen] = useState(false);
   const [amount, setAmount] = useState("5000");
   const [purpose, setPurpose] = useState("");
-  const [fromDate, setFromDate] = useState(new Date().toISOString().slice(0, 10));
+  const [fromDate, setFromDate] = useState(new Date(Date.now() + 19800000).toISOString().slice(0, 10));
   const [toDate, setToDate] = useState(new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10));
   const [saving, setSaving] = useState(false);
 
@@ -352,7 +361,7 @@ export function AdvancesSubtab({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed");
-      toast.success(`Advance ${subAction.toLowerCase()}d.`);
+      toast.success(`Advance ${subAction === "APPROVE" ? "approved" : "rejected"}.`);
       onReload();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Error");
@@ -366,25 +375,25 @@ export function AdvancesSubtab({
           <h3 className="text-base font-semibold text-slate-900">Travel &amp; Tour Advances ({data.advances.length})</h3>
           <p className="text-xs text-slate-500">Claims submitted adjust against open advances. Unsettled balances beyond {data.policy.advanceSettlementDays} days flag for Payroll recovery.</p>
         </div>
-        <Button size="sm" onClick={() => setReqOpen(true)}><Plus className="mr-1.5 h-4 w-4" /> Request Travel Advance</Button>
+        <Button size="sm" disabled={data.readOnly} onClick={() => setReqOpen(true)}><Plus className="mr-1.5 h-4 w-4" /> Request Travel Advance</Button>
       </div>
 
       <Card>
         <CardContent className="pt-4">
-          <Table>
-            <TableHeader><TableRow><TableHead>Adv #</TableHead><TableHead>Employee</TableHead><TableHead>Purpose &amp; Tour Dates</TableHead><TableHead className="text-right">Amount</TableHead><TableHead className="text-right">Settled / Recovered</TableHead><TableHead className="text-right">Employee Owes Co.</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
+          <Table className="joy-list">
+            <TableHeader><TableRow><TableHead>Adv #</TableHead><TableHead>Employee</TableHead><TableHead>Purpose &amp; Tour Dates</TableHead><TableHead className="text-right">Amount</TableHead><TableHead className="text-right">Settled / Recovered</TableHead><TableHead className="text-right">Outstanding</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
             <TableBody>
               {data.advances.map((a) => (
                 <TableRow key={a.id}>
                   <TableCell className="font-mono text-xs">{a.advanceNumber}</TableCell>
                   <TableCell className="text-xs font-medium">{a.employeeName} ({a.empCode})</TableCell>
                   <TableCell className="text-xs"><div>{a.purpose}</div><div className="text-slate-500">{a.expectedFromDate} to {a.expectedToDate}</div></TableCell>
-                  <TableCell className="text-right font-semibold">{formatINR(a.amount)}</TableCell>
-                  <TableCell className="text-right text-xs">{formatINR(a.settledAmount + a.recoveredAmount)}</TableCell>
-                  <TableCell className="text-right font-bold text-amber-800">{formatINR(a.remainingAmount)}</TableCell>
-                  <TableCell><Badge variant={CLAIM_STATUS_BADGE[a.status] || "secondary"}>{a.status}</Badge></TableCell>
+                  <TableCell data-label="Requested" className="text-right font-semibold">{formatINR(a.amount)}</TableCell>
+                  <TableCell data-label="Settled" className="text-right text-xs">{formatINR(a.settledAmount + a.recoveredAmount)}</TableCell>
+                  <TableCell data-label="Outstanding" className="text-right font-bold text-amber-800">{formatINR(a.remainingAmount)}</TableCell>
+                  <TableCell><Badge variant={CLAIM_STATUS_BADGE[a.status] || "secondary"}>{a.status.replaceAll("_", " ").toLowerCase()}</Badge></TableCell>
                   <TableCell className="text-right space-x-1">
-                    {(a.status === "PENDING_MANAGER" || a.status === "PENDING_ACCOUNTS") && a.employeeId !== data.actorEmployeeId && (
+                    {!data.readOnly && canReview(data, a) && (
                       <>
                         <Button size="sm" onClick={() => reviewAdv(a.id, "APPROVE")}>Approve</Button>
                         <Button size="sm" variant="outline" onClick={() => reviewAdv(a.id, "REJECT")}>Reject</Button>
@@ -427,15 +436,23 @@ export function PayoutsSubtab({
   const [selectedClaims, setSelectedClaims] = useState<string[]>([]);
   const [selectedAdvs, setSelectedAdvs] = useState<string[]>([]);
   const [payoutOpen, setPayoutOpen] = useState(false);
-  const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(new Date(Date.now() + 19800000).toISOString().slice(0, 10));
   const [payRef, setPayRef] = useState("");
   const [payMode, setPayMode] = useState<"BANK_BATCH" | "UPI" | "NEFT">("BANK_BATCH");
   const [revClaim, setRevClaim] = useState<ExpenseClaimItem | null>(null);
   const [revReason, setRevReason] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const queuedClaims = data.claims.filter((c) => c.status === "APPROVED" && !c.paidAt && !c.payrollItemId);
+  const queuedClaims = data.claims.filter((c) => c.status === "APPROVED" && !c.paidAt && !c.payrollItemId && !c.reversalOfClaimId && c.approvedAmount >= 0);
   const queuedAdvs = data.advances.filter((a) => a.status === "APPROVED" && !a.paidAt);
+
+  const picked = queuedClaims.filter(c => selectedClaims.includes(c.id));
+  const added = queuedAdvs.filter(a => selectedAdvs.includes(a.id));
+  const stale = picked.length !== selectedClaims.length || added.length !== selectedAdvs.length;
+  const preview = previewPayments(picked, data.advances, added);
+  const reversed = new Set(data.claims.map(c => c.reversalOfClaimId));
+  const reversible = data.claims.filter(c => c.status === "PAID" && !c.reversalOfClaimId && !reversed.has(c.id));
+  const today = new Date(Date.now() + 19800000).toISOString().slice(0,10);
 
   const executeBatch = async () => {
     setSaving(true);
@@ -445,6 +462,7 @@ export function PayoutsSubtab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "CREATE_PAYOUT_BATCH",
+          expectedTotal: preview.total,
           claimIds: selectedClaims,
           advanceIds: selectedAdvs,
           payoutDate: payDate,
@@ -456,6 +474,7 @@ export function PayoutsSubtab({
       if (!res.ok) throw new Error(json.error || "Payout batch failed");
       toast.success(`Batch ${json.batch.batchNumber} created & claims marked PAID!`);
       setPayoutOpen(false);
+      setPayRef("");
       setSelectedClaims([]);
       setSelectedAdvs([]);
       onReload();
@@ -492,19 +511,19 @@ export function PayoutsSubtab({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-semibold text-slate-900">Approved Payout Queue ({queuedClaims.length} claims, {queuedAdvs.length} advances)</h3>
-          <p className="text-xs text-slate-500">Reimbursements automatically feed Payroll OR can be paid directly via Bank/UPI batch (idempotent — never paid twice).</p>
+          <h3 className="text-base font-semibold text-slate-900">Ready to pay ({queuedClaims.length} claims, {queuedAdvs.length} advances)</h3>
+          <p className="text-xs text-slate-500">Select items to see how much is due after travel advances. Claims already in payroll are excluded.</p>
         </div>
-        {data.canApproveAccounts && (selectedClaims.length > 0 || selectedAdvs.length > 0) && (
-          <Button size="sm" onClick={() => setPayoutOpen(true)}>
-            <Banknote className="mr-1.5 h-4 w-4" /> Create Payout Batch ({selectedClaims.length + selectedAdvs.length})
+        {!data.readOnly && data.canApproveAccounts && (selectedClaims.length > 0 || selectedAdvs.length > 0) && (
+          stale ? <Button onClick={()=>{setSelectedClaims([]);setSelectedAdvs([])}}>Queue changed • Clear selection</Button> : <Button size="sm" onClick={() => setPayoutOpen(true)}>
+            <Banknote className="mr-1.5 h-4 w-4" /> Review payment · {formatINR(preview.total)}
           </Button>
         )}
       </div>
 
       <Card>
         <CardContent className="pt-4">
-          <Table>
+          <Table className="joy-list">
             <TableHeader><TableRow><TableHead className="w-8"></TableHead><TableHead>Ref #</TableHead><TableHead>Employee</TableHead><TableHead className="text-right">Approved Amt</TableHead><TableHead className="text-right">Adv Adjusted</TableHead><TableHead className="text-right">Net Payable</TableHead><TableHead>Payroll Month Routing</TableHead></TableRow></TableHeader>
             <TableBody>
               {queuedClaims.length === 0 && queuedAdvs.length === 0 ? (
@@ -516,15 +535,16 @@ export function PayoutsSubtab({
                       <TableCell>
                         <input
                           type="checkbox"
+                          aria-label={"Select " + c.claimNumber}
                           checked={selectedClaims.includes(c.id)}
                           onChange={(e) => setSelectedClaims(e.target.checked ? [...selectedClaims, c.id] : selectedClaims.filter((x) => x !== c.id))}
                         />
                       </TableCell>
                       <TableCell className="font-mono text-xs">{c.claimNumber}</TableCell>
                       <TableCell className="text-xs font-medium">{c.employeeName}</TableCell>
-                      <TableCell className="text-right">{formatINR(c.approvedAmount)}</TableCell>
-                      <TableCell className="text-right text-xs">{formatINR(c.settlementPreview.adjustedAgainstAdvance)}</TableCell>
-                      <TableCell className="text-right font-bold text-emerald-700">{formatINR(c.settlementPreview.netPayableToEmployee)}</TableCell>
+                      <TableCell data-label="Approved" className="text-right">{formatINR(c.approvedAmount)}</TableCell>
+                      <TableCell data-label="Advance used" className="text-right text-xs">{preview.rows.has(c.id) ? formatINR(preview.rows.get(c.id)?.deduction) : "—"}</TableCell>
+                      <TableCell data-label="Net payable" className="text-right font-bold text-emerald-700">{preview.rows.has(c.id) ? formatINR(preview.rows.get(c.id)?.net) : "—"}</TableCell>
                       <TableCell className="text-xs">
                         {c.payrollRouting?.deferredDueToLock ? (
                           <Badge variant="warning">Locked Month &rarr; Next Month {String(c.payrollRouting.month).padStart(2, "0")}/{c.payrollRouting.year}</Badge>
@@ -539,15 +559,16 @@ export function PayoutsSubtab({
                       <TableCell>
                         <input
                           type="checkbox"
+                          aria-label={"Select " + a.advanceNumber}
                           checked={selectedAdvs.includes(a.id)}
                           onChange={(e) => setSelectedAdvs(e.target.checked ? [...selectedAdvs, a.id] : selectedAdvs.filter((x) => x !== a.id))}
                         />
                       </TableCell>
                       <TableCell className="font-mono text-xs">{a.advanceNumber} (Advance)</TableCell>
                       <TableCell className="text-xs font-medium">{a.employeeName}</TableCell>
-                      <TableCell className="text-right">{formatINR(a.amount)}</TableCell>
+                      <TableCell data-label="Advance amount" className="text-right">{formatINR(a.amount)}</TableCell>
                       <TableCell className="text-right">-</TableCell>
-                      <TableCell className="text-right font-bold text-amber-800">{formatINR(a.amount)}</TableCell>
+                      <TableCell data-label="Net payable" className="text-right font-bold text-amber-800">{formatINR(a.amount)}</TableCell>
                       <TableCell className="text-xs"><Badge variant="secondary">Bank/UPI Batch</Badge></TableCell>
                     </TableRow>
                   ))}
@@ -562,15 +583,15 @@ export function PayoutsSubtab({
         <Card>
           <CardHeader><CardTitle className="text-sm">Completed Payout Batches ({data.payoutBatches.length})</CardTitle></CardHeader>
           <CardContent>
-            <Table>
+            <Table className="joy-list">
               <TableHeader><TableRow><TableHead>Batch #</TableHead><TableHead>Date</TableHead><TableHead>Mode &amp; Ref</TableHead><TableHead className="text-right">Total Paid</TableHead><TableHead className="text-right">Bank CSV</TableHead></TableRow></TableHeader>
               <TableBody>
                 {data.payoutBatches.map((b) => (
                   <TableRow key={b.id}>
                     <TableCell className="font-mono text-xs font-semibold">{b.batchNumber}</TableCell>
-                    <TableCell className="text-xs">{b.payoutDate}</TableCell>
+                    <TableCell data-label="Paid on" className="text-xs">{b.payoutDate}</TableCell>
                     <TableCell className="text-xs">{b.paymentMode} &bull; {b.paymentRef}</TableCell>
-                    <TableCell className="text-right font-semibold">{formatINR(b.totalAmount)}</TableCell>
+                    <TableCell data-label="Total" className="text-right font-semibold">{formatINR(b.totalAmount)}</TableCell>
                     <TableCell className="text-right">
                       <Button size="sm" variant="outline" onClick={() => window.open(`/api/hrm/expenses/export?type=BATCH_BANK_CSV&format=CSV&batchId=${b.id}`, "_blank")}>
                         <Download className="mr-1 h-3.5 w-3.5" /> CSV
@@ -584,12 +605,12 @@ export function PayoutsSubtab({
         </Card>
       )}
 
-      {data.canApproveAccounts && data.claims.some((c) => c.status === "PAID" && !c.reversalOfClaimId) && (
+      {!data.readOnly && data.canApproveAccounts && reversible.length > 0 && (
         <Card>
-          <CardHeader><CardTitle className="text-sm">Paid Claims (Immutable — Corrections via Reversal Only)</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-sm">Correct a paid claim</CardTitle></CardHeader>
           <CardContent>
             <div className="space-y-1.5 text-xs">
-              {data.claims.filter((c) => c.status === "PAID" && !c.reversalOfClaimId).slice(0, 6).map((c) => (
+              {reversible.map((c) => (
                 <div key={c.id} className="flex items-center justify-between border-b pb-1">
                   <span>{c.claimNumber} — {c.employeeName} &bull; {formatINR(c.approvedAmount)} (Paid {c.paidAt}, {c.payoutMode})</span>
                   <Button size="sm" variant="outline" onClick={() => { setRevClaim(c); setRevReason(""); }}>
@@ -604,9 +625,16 @@ export function PayoutsSubtab({
 
       <Dialog open={payoutOpen} onOpenChange={setPayoutOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Confirm Expense Payout Batch</DialogTitle><DialogDescription>Marks selected approved claims PAID, settles employee travel advances, and updates net payable.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Review payment</DialogTitle><DialogDescription>Record a payment already made. No money is sent.</DialogDescription></DialogHeader>
           <div className="space-y-3">
-            <div><Label>Payout Date</Label><Input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} /></div>
+            <div className="rounded-xl bg-slate-50 p-4 space-y-2 text-sm" aria-live="polite">
+              <p>Approved claims ({picked.length}) <strong className="float-right">{formatINR(preview.gross)}</strong></p>
+              <p>Less previous advances <strong className="float-right">− {formatINR(preview.deducted)}</strong></p>
+              <p>New advances ({added.length}) <strong className="float-right">{formatINR(preview.added)}</strong></p>
+              <p className="border-t pt-2 font-semibold">Total paid <strong className="float-right">{formatINR(preview.total)}</strong></p>
+              {stale && <p role="alert">Selection changed. Close and select again.</p>}
+            </div>
+            <div><Label>Payout Date</Label><Input type="date" max={today} value={payDate} onChange={(e) => setPayDate(e.target.value)} /></div>
             <div>
               <Label>Payment Mode</Label>
               <Select value={payMode} onChange={(e) => setPayMode(e.target.value as "BANK_BATCH" | "UPI" | "NEFT")}>
@@ -619,18 +647,18 @@ export function PayoutsSubtab({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPayoutOpen(false)}>Cancel</Button>
-            <Button onClick={executeBatch} disabled={saving}>Record Payout</Button>
+            <Button onClick={executeBatch} disabled={saving || stale || !payRef.trim() || !payDate || payDate > today}>Record payment</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={Boolean(revClaim)} onOpenChange={(o) => !o && setRevClaim(null)}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Create Post-Payment Reversal for {revClaim?.claimNumber}</DialogTitle><DialogDescription>Paid claims are immutable; this records a reversal audit adjustment.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Create Post-Payment Reversal for {revClaim?.claimNumber}</DialogTitle><DialogDescription>This creates a deduction for the full approved amount in payroll. The original payment stays on record.</DialogDescription></DialogHeader>
           <Textarea value={revReason} onChange={(e) => setRevReason(e.target.value)} rows={2} placeholder="Reason for post-payment reversal..." />
           <DialogFooter>
             <Button variant="outline" onClick={() => setRevClaim(null)}>Cancel</Button>
-            <Button variant="destructive" onClick={executeReversal} disabled={saving}>Post Reversal</Button>
+            <Button variant="destructive" onClick={executeReversal} disabled={saving || revReason.trim().length < 5}>Post Reversal</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

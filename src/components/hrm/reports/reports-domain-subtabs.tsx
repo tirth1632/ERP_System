@@ -58,7 +58,7 @@ export function ReportsDomainSubtabs({
                   <XAxis dataKey="period" tick={{ fontSize: 10 }} />
                   <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
                   <Tooltip />
-                  <Bar dataKey="joiners" fill="#0f766e" name="Joiners" />
+                  <Bar dataKey="joiners" fill="#2cb79e" radius={[6,6,0,0]} name="Joiners" />
                   <Bar dataKey="leavers" fill="#dc2626" name="Leavers" />
                 </BarChart>
               </ResponsiveContainer>
@@ -198,7 +198,7 @@ export function ReportsDomainSubtabs({
                   <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
                   <Tooltip />
                   <Bar dataKey="absent" fill="#dc2626" name="Absent" />
-                  <Bar dataKey="late" fill="#d97706" name="Late" />
+                  <Bar dataKey="late" fill="#e99d53" radius={[6,6,0,0]} name="Late" />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>
@@ -291,7 +291,7 @@ export function ReportsDomainSubtabs({
                   <XAxis dataKey="department" tick={{ fontSize: 10 }} />
                   <YAxis tick={{ fontSize: 10 }} />
                   <Tooltip />
-                  <Bar dataKey="days" fill="#d97706" />
+                  <Bar dataKey="days" fill="#e99d53" radius={[6,6,0,0]} />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>
@@ -351,21 +351,21 @@ export function ReportsDomainSubtabs({
         <div className={`rounded border p-2.5 flex items-center justify-between ${pc.reconciliation.reconciled ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-rose-200 bg-rose-50 text-rose-900"}`}>
           <span className="flex items-center gap-2 font-medium">
             {pc.reconciliation.reconciled ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
-            Payroll Register Reconciliation: Diff = {formatINR(pc.reconciliation.difference)}
+            Full payroll register · difference {formatINR(pc.reconciliation.difference)}
           </span>
           {pc.currentRun?.isProvisional && <Badge variant="warning">Provisional ({pc.currentRun.status})</Badge>}
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Total CTC Cost</CardDescription><CardTitle className="text-xl">{formatINR(pc.currentRun?.totalCtcCost ?? 0)}</CardTitle></CardHeader></Card>
-          <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Net Disbursed</CardDescription><CardTitle className="text-xl text-emerald-700">{formatINR(pc.currentRun?.totalNetPay ?? 0)}</CardTitle></CardHeader></Card>
+          <Card><CardHeader className="pb-1"><CardDescription className="text-xs">{pc.currentRun?.status === "PAID" ? "Net Disbursed" : "Net Pay"}</CardDescription><CardTitle className="text-xl text-emerald-700">{formatINR(pc.currentRun?.totalNetPay ?? 0)}</CardTitle></CardHeader></Card>
           <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Cost / Employee</CardDescription><CardTitle className="text-xl">{formatINR(pc.currentRun?.costPerEmployee ?? 0)}</CardTitle></CardHeader></Card>
           <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Monthly Budget Variance</CardDescription><CardTitle className="text-xl">{formatINR(pc.currentRun?.budgetVariance ?? 0)}</CardTitle></CardHeader></Card>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Card>
-            <CardHeader className="pb-2"><CardTitle className="text-sm">Payroll Cost Trend (Gross vs CTC)</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Gross pay and total payroll cost</CardTitle></CardHeader>
             <CardContent className="h-56">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={pc.monthlySeries}>
@@ -373,14 +373,14 @@ export function ReportsDomainSubtabs({
                   <XAxis dataKey="period" tick={{ fontSize: 10 }} />
                   <YAxis tick={{ fontSize: 10 }} />
                   <Tooltip />
-                  <Bar dataKey="gross" fill="#2563eb" name="Gross" />
-                  <Bar dataKey="ctc" fill="#0f766e" name="Total CTC" />
+                  <Bar dataKey="gross" fill="#8881ee" radius={[6,6,0,0]} name="Gross" />
+                  <Bar dataKey="ctc" fill="#2cb79e" radius={[6,6,0,0]} name="Total CTC" />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>
           </Card>
           <Card>
-            <CardHeader className="pb-2"><CardTitle className="text-sm">Anonymous Salary Distribution (Bands — No Names)</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Employees by salary range</CardTitle></CardHeader>
             <CardContent className="h-56">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={pc.salaryBands}>
@@ -388,7 +388,7 @@ export function ReportsDomainSubtabs({
                   <XAxis dataKey="band" tick={{ fontSize: 10 }} />
                   <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
                   <Tooltip />
-                  <Bar dataKey="count" fill="#d97706" name="Headcount" />
+                  <Bar dataKey="count" fill="#e99d53" radius={[6,6,0,0]} name="Headcount" />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>
@@ -404,7 +404,7 @@ export function ReportsDomainSubtabs({
     return (
       <div className="space-y-4 text-xs">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Scoped Claims</CardDescription><CardTitle className="text-xl">{ex.claimsCount}</CardTitle></CardHeader></Card>
+          <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Claims</CardDescription><CardTitle className="text-xl">{ex.claimsCount}</CardTitle></CardHeader></Card>
           <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Outstanding Advances</CardDescription><CardTitle className="text-xl text-amber-700">{formatINR(ex.outstandingAdvancesTotal)}</CardTitle></CardHeader></Card>
           <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Policy Flags</CardDescription><CardTitle className="text-xl">{ex.flaggedCount}</CardTitle></CardHeader></Card>
           <Card><CardHeader className="pb-1"><CardDescription className="text-xs">Reduced / Rejected</CardDescription><CardTitle className="text-xl text-rose-700">{ex.reducedOrRejectedCount}</CardTitle></CardHeader></Card>
@@ -420,7 +420,7 @@ export function ReportsDomainSubtabs({
                   <YAxis tick={{ fontSize: 10 }} />
                   <Tooltip />
                   <Bar dataKey="budget" fill="#94a3b8" name="Budget" />
-                  <Bar dataKey="actual" fill="#d97706" name="Actual" />
+                  <Bar dataKey="actual" fill="#e99d53" radius={[6,6,0,0]} name="Actual" />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>

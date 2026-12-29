@@ -1,6 +1,8 @@
 "use client";
 
+import { istInput, punchInstant } from "@/modules/hrm/attendance/admin-fields";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
@@ -15,7 +17,6 @@ import {
   MapPin,
   Navigation,
   Plus,
-  Radio,
   RefreshCw,
   Search,
   Trash2,
@@ -52,7 +53,7 @@ import {
 } from "@/components/hrm/attendance/attendance-map";
 import { MyAttendanceView } from "@/components/hrm/attendance/my-attendance-view";
 import { RegularizationsTab } from "@/components/hrm/attendance/regularizations-tab";
-import { EmployeeTrackingView } from "@/components/hrm/attendance/employee-tracking-view";
+
 import { FlagQueuePanel } from "@/components/hrm/attendance/flag-queue-panel";
 import { HrmMastersData } from "@/components/hrm/add-employee-wizard";
 
@@ -63,7 +64,16 @@ interface CompanyRecordRow {
   status: AttendanceStatus;
   checkInAt: string | null;
   checkOutAt: string | null;
+  updatedAt: string;
   checkInAddress: string | null;
+  checkOutAddress: string | null;
+  checkOutOutsideGeofence: boolean;
+  checkInLat: number | null;
+  checkInLng: number | null;
+  checkOutLat: number | null;
+  checkOutLng: number | null;
+  overtimeApproved: boolean;
+  overtimeRejectedAt: string | null;
   checkInSelfieUrl: string | null;
   checkInOutsideGeofence: boolean;
   checkInDistanceMeters: number | null;
@@ -162,13 +172,16 @@ function toLocalDateAndTime(iso: string | null | undefined): {
   visitDate: string;
   visitTime: string;
 } {
-  const d = iso ? new Date(iso) : new Date();
-  const valid = Number.isNaN(d.getTime()) ? new Date() : d;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return {
-    visitDate: `${valid.getFullYear()}-${pad(valid.getMonth() + 1)}-${pad(valid.getDate())}`,
-    visitTime: `${pad(valid.getHours())}:${pad(valid.getMinutes())}`,
-  };
+  const value = istInput(iso || new Date().toISOString());
+  return { visitDate: value.slice(0,10), visitTime: value.slice(11) };
+}
+
+function locationText(address: string | null, lat: number | null, lng: number | null) {
+  return address || (lat != null && lng != null ? lat.toFixed(5) + ", " + lng.toFixed(5) : "—");
+}
+
+function duration(minutes: number) {
+  return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2,"0") + "m";
 }
 
 export function CompanyAttendanceView({
@@ -192,17 +205,30 @@ export function CompanyAttendanceView({
   initialSubtab?: string;
   navSeq?: number;
 }) {
-  const [subTab, setSubTab] = useState(initialSubtab || "today");
-
+  const selfOnly = !canApprove && !!actorEmployeeId;
+  const target = initialSubtab && ["today","my","map","flagged","regularizations","field"].includes(initialSubtab)
+    && !(selfOnly && ["today","map","flagged"].includes(initialSubtab))
+    && !(initialSubtab === "my" && (!actorEmployeeId || isSuperAdmin))
+    ? initialSubtab : selfOnly ? "my" : "today";
+  const [subTab, setSubTab] = useState(target);
   useEffect(() => {
-    if (initialSubtab) setSubTab(initialSubtab);
-  }, [initialSubtab, navSeq]);
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+    setSubTab(target);
+  }, [target, navSeq]);
+  const [date, setDate] = useState(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10));
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [departmentId, setDepartmentId] = useState("");
   const [loading, setLoading] = useState(true);
 
-  const [records, setRecords] = useState<CompanyRecordRow[]>([]);
+  const [allRecords, setRecords] = useState<CompanyRecordRow[]>([]);
+  const [search, setSearch] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const latest = useRef(0);
+  const records = allRecords.filter(r =>
+    (!departmentId || r.employee.department?.id === departmentId) &&
+    (statusFilter === "ALL" || r.status === statusFilter ||
+      (statusFilter === "OUTSIDE_GEOFENCE" && (r.checkInOutsideGeofence || r.checkOutOutsideGeofence))) &&
+    [r.employee.fullName, r.employee.empCode, r.employee.designation].some(v => v?.toLowerCase().includes(search.trim().toLowerCase()))
+  );
   const [mapPunches, setMapPunches] = useState<MapPunchPoint[]>([]);
   const [locations, setLocations] = useState<MapLocationCircle[]>([]);
   const [fieldVisits, setFieldVisits] = useState<FieldVisitRow[]>([]);
@@ -211,7 +237,16 @@ export function CompanyAttendanceView({
 
   const [selectedRow, setSelectedRow] = useState<CompanyRecordRow | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [visitNow, setVisitNow] = useState(Date.now);
+  useEffect(() => {
+    if (subTab !== "field") return;
+    setVisitNow(Date.now());
+    const timer = window.setInterval(() => setVisitNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [subTab]);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [editForm, setEditForm] = useState({
+    checkInAt: "", checkOutAt: "",
     status: "PRESENT" as AttendanceStatus,
     workMinutes: 480,
     overtimeMinutes: 0,
@@ -255,7 +290,7 @@ export function CompanyAttendanceView({
     selfieRequired: false,
     isGlobal: true,
     employeeIds: [] as string[],
-    visitDate: new Date().toISOString().slice(0, 10),
+    visitDate: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
     visitTime: "10:00",
     visitDurationMins: 120,
   });
@@ -265,35 +300,40 @@ export function CompanyAttendanceView({
   const [togglingLocId, setTogglingLocId] = useState<string | null>(null);
   const [expandedLocUsersId, setExpandedLocUsersId] = useState<string | null>(null);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const loadOverview = useCallback(async (background = false) => {
+    const seq = ++latest.current;
+    if (!background) setLoading(true);
+    setLoadError("");
     try {
-      const qs = new URLSearchParams({ date, status: statusFilter });
-      if (departmentId) qs.set("departmentId", departmentId);
-      const [attRes, reenrollRes] = await Promise.all([
-        fetch(`/api/hrm/attendance?${qs.toString()}`, { cache: "no-store" }),
-        fetch("/api/hrm/face/reenroll", { cache: "no-store" }),
-      ]);
-      if (attRes.ok) {
-        const d = await attRes.json();
-        setRecords(d.records ?? []);
-        setMapPunches(d.mapPunches ?? []);
-        setLocations(d.locations ?? []);
-        setFieldVisits(d.fieldVisits ?? []);
-        setScheduledFieldVisits(d.scheduledFieldVisits ?? []);
-      }
-      if (reenrollRes.ok) {
-        const r = await reenrollRes.json();
-        setReenrollReqs(r.requests ?? []);
-      }
+      if (!date) throw new Error("Choose an attendance date.");
+      const response = await fetch("/api/hrm/attendance?date=" + encodeURIComponent(date), { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load attendance. Refresh to retry.");
+      const d = await response.json();
+      if (seq !== latest.current) return;
+      setRecords(d.records ?? []);
+      setMapPunches(d.mapPunches ?? []);
+      setLocations(d.locations ?? []);
+      setFieldVisits(d.fieldVisits ?? []);
+      setScheduledFieldVisits(d.scheduledFieldVisits ?? []);
+    } catch (err) {
+      if (seq !== latest.current) return;
+      setRecords([]); setMapPunches([]); setLocations([]); setFieldVisits([]); setScheduledFieldVisits([]);
+      setLoadError(err instanceof Error ? err.message : "Unable to load attendance.");
     } finally {
-      setLoading(false);
+      if (seq === latest.current) setLoading(false);
     }
-  }, [date, statusFilter, departmentId]);
+  }, [date]);
 
-  useEffect(() => {
-    loadOverview();
-  }, [loadOverview]);
+  useEffect(() => { void loadOverview(); }, [loadOverview]);
+  useHrmLiveRefresh(() => loadOverview(true));
+  const loadReenroll = useCallback(async () => {
+    try {
+      const res = await fetch("/api/hrm/face/reenroll", { cache: "no-store" });
+      if (!res.ok) throw new Error();
+      setReenrollReqs((await res.json()).requests ?? []);
+    } catch { toast.error("Unable to load face re-enrollment requests"); }
+  }, []);
+  useEffect(() => { if (subTab === "flagged") void loadReenroll(); }, [subTab, loadReenroll]);
 
   async function reviewReenroll(requestId: string, action: "APPROVE" | "REJECT") {
     const res = await fetch("/api/hrm/face/reenroll", {
@@ -306,18 +346,23 @@ export function CompanyAttendanceView({
       return;
     }
     toast.success(`Re-enrollment ${action.toLowerCase()}d`);
-    loadOverview();
+    loadReenroll();
   }
 
   async function saveAdminEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedRow) return;
+    if (!selectedRow || savingEdit) return;
+    setSavingEdit(true);
+    try {
     const res = await fetch("/api/hrm/attendance", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         attendanceRecordId: selectedRow.id,
         ...editForm,
+        updatedAt: selectedRow.updatedAt,
+        checkInAt: punchInstant(editForm.checkInAt, selectedRow.checkInAt),
+        checkOutAt: punchInstant(editForm.checkOutAt, selectedRow.checkOutAt),
       }),
     });
     const out = await res.json();
@@ -328,7 +373,9 @@ export function CompanyAttendanceView({
     toast.success("Attendance updated & logged in audit trail");
     setEditOpen(false);
     setSelectedRow(null);
-    loadOverview();
+    await loadOverview();
+    } catch { toast.error("Could not confirm the edit. Refresh attendance before retrying."); }
+    finally { setSavingEdit(false); }
   }
 
   useEffect(() => {
@@ -402,7 +449,7 @@ export function CompanyAttendanceView({
       selfieRequired: false,
       isGlobal: true,
       employeeIds: [],
-      visitDate: new Date().toISOString().slice(0, 10),
+      visitDate: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
       visitTime: "10:00",
       visitDurationMins: 120,
     });
@@ -585,7 +632,7 @@ export function CompanyAttendanceView({
         : (loc.assignedEmployees ?? []).map((e) => e.id).sort().join(",");
       const visitMs =
         newLoc.type === "FIELD_VISIT" && newLoc.visitDate && newLoc.visitTime
-          ? new Date(`${newLoc.visitDate}T${newLoc.visitTime}:00`).getTime()
+          ? new Date(`${newLoc.visitDate}T${newLoc.visitTime}:00+05:30`).getTime()
           : null;
       const locVisitMs = loc.visitStartAt ? new Date(loc.visitStartAt).getTime() : null;
       const sameVisitWindow =
@@ -623,7 +670,7 @@ export function CompanyAttendanceView({
         toast.error("Set Field Visit date and start time.");
         return;
       }
-      const localDt = new Date(`${newLoc.visitDate}T${newLoc.visitTime}:00`);
+      const localDt = new Date(`${newLoc.visitDate}T${newLoc.visitTime}:00+05:30`);
       if (Number.isNaN(localDt.getTime())) {
         toast.error("Invalid Field Visit date or time.");
         return;
@@ -716,52 +763,41 @@ export function CompanyAttendanceView({
     <div className="space-y-4">
       <Tabs value={subTab} onValueChange={setSubTab}>
         <TabsList className="w-full justify-start">
-          <TabsTrigger value="today" className="gap-1.5">
+          {!selfOnly && <TabsTrigger value="today" className="gap-1.5">
             <Clock className="h-3.5 w-3.5" /> Today&apos;s Attendance
-          </TabsTrigger>
+          </TabsTrigger>}
           {!isSuperAdmin && actorEmployeeId && (
             <TabsTrigger value="my" className="gap-1.5">
               <UserCheck className="h-3.5 w-3.5" /> My Attendance &amp; Face
             </TabsTrigger>
           )}
-          <TabsTrigger value="map" className="gap-1.5">
-            <MapPin className="h-3.5 w-3.5" /> Map View
-          </TabsTrigger>
-          <TabsTrigger value="flagged" className="gap-1.5">
-            <AlertTriangle className="h-3.5 w-3.5" /> Flagged Queue
-          </TabsTrigger>
+          {!selfOnly && <TabsTrigger value="map" className="gap-1.5">
+            <MapPin className="h-3.5 w-3.5" /> Worksites & punch map
+          </TabsTrigger>}
+          {!selfOnly && <TabsTrigger value="flagged" className="gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5" /> Exceptions
+          </TabsTrigger>}
           <TabsTrigger value="regularizations" className="gap-1.5">
-            <CalendarCheck className="h-3.5 w-3.5" /> Regularizations
+            <CalendarCheck className="h-3.5 w-3.5" /> Attendance Corrections
           </TabsTrigger>
           <TabsTrigger value="field" className="gap-1.5">
             <Navigation className="h-3.5 w-3.5" /> Field Visits
           </TabsTrigger>
-          {isSuperAdmin && (
-            <TabsTrigger
-              value="tracking"
-              className="gap-1.5 font-semibold text-emerald-800 data-[state=active]:bg-emerald-600 data-[state=active]:text-white"
-            >
-              <Radio className="h-3.5 w-3.5" /> Live Tracking
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-800">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
-                LIVE
-              </span>
-            </TabsTrigger>
-          )}
         </TabsList>
 
+        {loadError && <p role="alert" className="text-sm text-red-700">{loadError}</p>}
         {/* 1. Today's Attendance List */}
         <TabsContent value="today" className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="phone-filters flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
             <Input
               type="date"
               className="w-40"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
+              aria-label="Attendance date" required value={date}
+              onChange={(e) => { setMapPunches([]); setDate(e.target.value); }}
             />
             <Select
               className="w-48"
-              value={statusFilter}
+              aria-label="Attendance status" value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
             >
               <option value="ALL">All Statuses</option>
@@ -771,11 +807,13 @@ export function CompanyAttendanceView({
               <option value="ON_LEAVE">On Leave</option>
               <option value="FIELD_VISIT">Field Visit</option>
               <option value="HALF_DAY">Half Day</option>
+              <option value="HOLIDAY">Holiday</option>
+              <option value="WEEKLY_OFF">Weekly Off</option>
               <option value="OUTSIDE_GEOFENCE">Outside Geofence</option>
             </Select>
             <Select
               className="w-52"
-              value={departmentId}
+              aria-label="Department" value={departmentId}
               onChange={(e) => setDepartmentId(e.target.value)}
             >
               <option value="">All Departments</option>
@@ -785,7 +823,8 @@ export function CompanyAttendanceView({
                 </option>
               ))}
             </Select>
-            <Button variant="outline" size="sm" onClick={loadOverview}>
+            <Input className="w-56" aria-label="Find employee" placeholder="Employee, code or job title" value={search} onChange={e=>setSearch(e.target.value)} />
+            <Button variant="outline" size="sm" disabled={loading} onClick={() => loadOverview()}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </Button>
           </div>
@@ -795,12 +834,12 @@ export function CompanyAttendanceView({
               {loading ? (
                 <div className="p-8 text-center text-sm text-slate-500">Loading attendance...</div>
               ) : (
-                <Table>
+                <Table className="phone-records">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Employee</TableHead>
                       <TableHead>Department</TableHead>
-                      <TableHead>Face</TableHead>
+                      <TableHead>Face enrollment</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead>Check In</TableHead>
                       <TableHead>Check Out</TableHead>
@@ -822,26 +861,27 @@ export function CompanyAttendanceView({
                         return (
                           <TableRow
                             key={rec.id}
-                            className="cursor-pointer"
+                            className="cursor-pointer" tabIndex={0}
+                            onKeyDown={e => { if (e.key === "Enter") setSelectedRow(rec); }}
                             onClick={() => setSelectedRow(rec)}
                           >
-                            <TableCell>
+                            <TableCell data-label="Employee">
                               <p className="font-medium text-slate-900">{rec.employee.fullName}</p>
                               <p className="text-xs text-slate-500">
                                 {rec.employee.empCode} &bull; {rec.employee.designation}
                               </p>
                             </TableCell>
-                            <TableCell className="text-xs">
+                            <TableCell data-label="Department" className="text-xs">
                               {rec.employee.department?.name ?? "—"}
                             </TableCell>
-                            <TableCell>
+                            <TableCell data-label="Face enrollment">
                               <Badge variant={faceChip.variant}>{faceChip.label}</Badge>
                             </TableCell>
-                            <TableCell>
+                            <TableCell data-label="Status">
                               <div className="flex flex-wrap gap-1">
                                 <Badge variant={attChip.variant}>{attChip.label}</Badge>
-                                {rec.checkInOutsideGeofence && (
-                                  <Badge variant="destructive">Outside Geofence</Badge>
+                                {(rec.checkInOutsideGeofence || rec.checkOutOutsideGeofence) && (
+                                  <Badge variant="destructive">Outside Geofence · {rec.checkInOutsideGeofence ? rec.checkOutOutsideGeofence ? "In & out" : "In" : "Out"}</Badge>
                                 )}
                                 {rec.payrollBlocked && (
                                   <Badge variant="destructive">Payroll Blocked</Badge>
@@ -862,22 +902,23 @@ export function CompanyAttendanceView({
                                   ))}
                               </div>
                             </TableCell>
-                            <TableCell className="text-xs whitespace-nowrap">
+                            <TableCell data-label="Check in" className="text-xs whitespace-nowrap">
                               {rec.checkInAt ? formatDateTimeIN(rec.checkInAt) : "—"}
                             </TableCell>
-                            <TableCell className="text-xs whitespace-nowrap">
+                            <TableCell data-label="Check out" className="text-xs whitespace-nowrap">
                               {rec.checkOutAt ? formatDateTimeIN(rec.checkOutAt) : "—"}
                             </TableCell>
-                            <TableCell className="text-xs">
-                              {(rec.workMinutes / 60).toFixed(1)}h
+                            <TableCell data-label="Hours / OT" className="text-xs">
+                              {duration(rec.workMinutes)}
                               {rec.overtimeMinutes > 0 && (
                                 <span className="ml-1 text-amber-700 font-semibold">
-                                  (+{(rec.overtimeMinutes / 60).toFixed(1)}h OT)
+                                  {duration(rec.overtimeMinutes)} OT · {rec.overtimeApproved ? "Approved" : rec.overtimeRejectedAt ? "Rejected" : "Pending"}
                                 </span>
                               )}
                             </TableCell>
-                            <TableCell className="text-xs max-w-[200px] truncate">
-                              {rec.checkInAddress || rec.employee.workLocation?.name || "—"}
+                            <TableCell data-label="Location" className="text-xs max-w-[200px] truncate">
+                              {locationText(rec.checkInAddress, rec.checkInLat, rec.checkInLng)}
+                              {(rec.checkOutAddress || rec.checkOutLat != null) && <div className="text-slate-500">Out · {locationText(rec.checkOutAddress,rec.checkOutLat,rec.checkOutLng)}</div>}
                             </TableCell>
                           </TableRow>
                         );
@@ -908,6 +949,7 @@ export function CompanyAttendanceView({
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <CardTitle className="text-base">Map View</CardTitle>
+              <Input type="date" className="w-44" aria-label="Punch map date" value={date} onChange={e=>{setMapPunches([]);setDate(e.target.value)}} />
               {isHrAdmin && (
                 <Button
                   type="button"
@@ -959,7 +1001,7 @@ export function CompanyAttendanceView({
                     )}
                   </div>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr))]">
                   {locations.map((loc) => {
                     const assigned = loc.assignedEmployees ?? [];
                     const isExpanded = expandedLocUsersId === loc.id;
@@ -976,79 +1018,49 @@ export function CompanyAttendanceView({
 
                     const theme = !isActive
                       ? {
-                          card: "border-slate-200 bg-slate-50/90 opacity-75",
+                          card: "border-slate-200 bg-slate-50",
                           iconBox: "bg-slate-200 text-slate-500",
-                          pill: "bg-slate-100 text-slate-600 border-slate-200",
                         }
                       : typeKey === "FIELD_VISIT"
                       ? {
-                          card: "border-teal-200/90 bg-gradient-to-br from-teal-50/50 via-white to-white hover:border-teal-300 shadow-xs",
+                          card: "border-teal-200 bg-teal-50/40 hover:border-teal-400",
                           iconBox: "bg-teal-100 text-teal-700",
-                          pill: "bg-teal-50 text-teal-800 border-teal-200",
                         }
                       : typeKey === "PLANT"
                       ? {
-                          card: "border-indigo-200/80 bg-gradient-to-br from-indigo-50/40 via-white to-white hover:border-indigo-300 shadow-xs",
+                          card: "border-indigo-200 bg-indigo-50/40 hover:border-indigo-400",
                           iconBox: "bg-indigo-100 text-indigo-700",
-                          pill: "bg-indigo-50 text-indigo-700 border-indigo-200",
                         }
                       : typeKey === "GODOWN"
                       ? {
-                          card: "border-sky-200/80 bg-gradient-to-br from-sky-50/40 via-white to-white hover:border-sky-300 shadow-xs",
+                          card: "border-sky-200 bg-sky-50/40 hover:border-sky-400",
                           iconBox: "bg-sky-100 text-sky-700",
-                          pill: "bg-sky-50 text-sky-700 border-sky-200",
                         }
                       : {
-                          card: "border-amber-200/80 bg-gradient-to-br from-amber-50/40 via-white to-white hover:border-amber-300 shadow-xs",
+                          card: "border-amber-200 bg-amber-50/40 hover:border-amber-400",
                           iconBox: "bg-amber-100 text-amber-700",
-                          pill: "bg-amber-50 text-amber-800 border-amber-200",
                         };
 
                     return (
                       <div
                         key={loc.id}
-                        className={`rounded-xl border p-3.5 text-xs transition-all space-y-2.5 ${theme.card}`}
+                        className={`flex min-w-0 flex-col gap-3 rounded-xl border p-4 text-xs transition-colors ${theme.card} ${isExpanded ? "self-start" : ""}`}
                       >
-                        {/* Top Row: Icon + Name + ON/OFF Toggle + Actions */}
                         <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-2.5 min-w-0">
-                            <div
-                              className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${theme.iconBox}`}
-                            >
-                              <SiteIcon className="h-4 w-4" />
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div className={`grid size-9 shrink-0 place-items-center rounded-xl ${theme.iconBox}`}>
+                              <SiteIcon className="size-4" />
                             </div>
                             <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-semibold text-sm text-slate-900 truncate">
-                                  {loc.name}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                <Badge
-                                  variant="outline"
-                                  className={`text-[10px] ${theme.pill}`}
-                                >
-                                  {typeKey === "FIELD_VISIT" ? "Field Visit" : typeKey}
-                                </Badge>
-                                <Badge
-                                  variant={loc.isGlobal !== false ? "warning" : "info"}
-                                  className="text-[10px]"
-                                >
-                                  {loc.isGlobal !== false ? (
-                                    "All Employees"
-                                  ) : (
-                                    <>
-                                      <Users className="h-2.5 w-2.5 mr-1" />
-                                      {assigned.length} Person(s)
-                                    </>
-                                  )}
-                                </Badge>
-                              </div>
+                              <h4 className="text-sm font-semibold text-slate-900 [overflow-wrap:anywhere]">{loc.name}</h4>
+                              <p className="mt-0.5 text-xs text-slate-600">
+                                {typeKey === "FIELD_VISIT" ? "Field visit" : typeKey.charAt(0) + typeKey.slice(1).toLowerCase()}
+                              </p>
                             </div>
                           </div>
 
                           {isHrAdmin && (
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
                                 role="switch"
@@ -1066,7 +1078,7 @@ export function CompanyAttendanceView({
                                 }`}
                               >
                                 <span
-                                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition-transform ${
+                                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-[#fff] shadow-sm ring-0 transition-transform ${
                                     isActive ? "translate-x-4" : "translate-x-0"
                                   }`}
                                 />
@@ -1075,7 +1087,8 @@ export function CompanyAttendanceView({
                                 type="button"
                                 size="icon"
                                 variant="ghost"
-                                className="h-7 w-7"
+                                className="size-8"
+                                aria-label={"Edit " + loc.name}
                                 title="Edit location"
                                 onClick={() => openEditLocation(loc)}
                               >
@@ -1085,7 +1098,8 @@ export function CompanyAttendanceView({
                                 type="button"
                                 size="icon"
                                 variant="ghost"
-                                className="h-7 w-7"
+                                className="size-8"
+                                aria-label={"Remove " + loc.name}
                                 title="Remove location"
                                 onClick={() => handleDisableLocation(loc.id, loc.name)}
                               >
@@ -1095,23 +1109,12 @@ export function CompanyAttendanceView({
                           )}
                         </div>
 
-                        {/* Metadata & Coordinates Pills */}
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                          <span className="rounded-md bg-slate-100/90 px-2 py-0.5 font-medium text-slate-700">
-                            Radius {loc.radiusMeters}m
-                          </span>
-                          <span className="rounded-md bg-slate-100/90 px-2 py-0.5 font-mono text-[10px] text-slate-500">
-                            {loc.latitude?.toFixed(4)}, {loc.longitude?.toFixed(4)}
-                          </span>
-                          <span
-                            className={`rounded-md px-2 py-0.5 font-semibold text-[10px] ${
-                              isActive
-                                ? "bg-emerald-50 text-emerald-700"
-                                : "bg-slate-200 text-slate-600"
-                            }`}
-                          >
-                            {isActive ? "ON" : "OFF"}
-                          </span>
+                        <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                          <span className="font-medium text-slate-700">Radius {loc.radiusMeters} m</span>
+                          <span className="font-mono text-[11px]">{loc.latitude?.toFixed(4)}, {loc.longitude?.toFixed(4)}</span>
+                          <Badge variant={isActive ? "success" : "secondary"} className="ml-auto">
+                            {isActive ? "On" : "Off"}
+                          </Badge>
                         </div>
 
                         {loc.type === "FIELD_VISIT" && loc.visitStartAt && (
@@ -1125,21 +1128,28 @@ export function CompanyAttendanceView({
 
                         {loc.address && (
                           <p
-                            className="text-[11px] text-slate-500 flex items-start gap-1.5 line-clamp-2"
+                            className="text-xs leading-5 text-slate-600 flex items-start gap-1.5"
                             title={loc.address}
                           >
                             <MapPin className="h-3 w-3 text-slate-400 shrink-0 mt-0.5" />
-                            <span className="truncate">{loc.address}</span>
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{loc.address}</span>
                           </p>
                         )}
 
-                        {loc.isGlobal === false && assigned.length > 0 && (
-                          <div className="pt-0.5 space-y-1.5">
+                        {loc.isGlobal !== false || !assigned.length ? (
+                          <div className="mt-auto flex items-center gap-2 border-t border-slate-200 pt-3 font-medium text-slate-600">
+                            <Users className="size-4" />
+                            {loc.isGlobal !== false ? "All employees" : "No employees assigned"}
+                          </div>
+                        ) : (
+                          <div className="mt-auto space-y-1.5">
+
                             <button
                               type="button"
                               onClick={() =>
                                 setExpandedLocUsersId(isExpanded ? null : loc.id)
                               }
+                              aria-expanded={isExpanded}
                               className="w-full flex items-center justify-between gap-2 rounded-lg border border-indigo-200/90 bg-indigo-50/80 hover:bg-indigo-100/75 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
                             >
                               <div className="flex items-center gap-2 min-w-0">
@@ -1184,7 +1194,7 @@ export function CompanyAttendanceView({
                               <div className="rounded-lg border border-indigo-200 bg-white shadow-md overflow-hidden">
                                 <div className="bg-indigo-50/60 px-2.5 py-1.5 border-b border-indigo-100 flex items-center justify-between">
                                   <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700">
-                                    Selected Personnel ({assigned.length})
+                                    Assigned employees ({assigned.length})
                                   </span>
                                 </div>
                                 <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
@@ -1289,6 +1299,7 @@ export function CompanyAttendanceView({
         {/* 5. Regularizations */}
         <TabsContent value="regularizations">
           <RegularizationsTab
+            employees={masters.managers}
             departments={masters.departments}
             onUpdated={loadOverview}
           />
@@ -1320,7 +1331,7 @@ export function CompanyAttendanceView({
                       startMs !== null
                         ? startMs + sfv.visitDurationMins * 60_000
                         : null;
-                    const nowMs = Date.now();
+                    const nowMs = visitNow;
                     const windowState =
                       startMs === null || endMs === null
                         ? "ACTIVE"
@@ -1330,10 +1341,14 @@ export function CompanyAttendanceView({
                         ? "ACTIVE"
                         : "CLOSED";
 
+                    const markedVisits = sfv.markedVisits.filter(visit => {
+                      const time = Date.parse(visit.checkInAt);
+                      return startMs === null || endMs === null || (time >= startMs && time <= endMs);
+                    });
                     const markedCount = sfv.isGlobal
-                      ? sfv.markedVisits.length
+                      ? new Set(markedVisits.map(visit => visit.employeeId)).size
                       : sfv.assignedEmployees.filter((emp) =>
-                          sfv.markedVisits.some((mv) => mv.employeeId === emp.id)
+                          markedVisits.some((mv) => mv.employeeId === emp.id)
                         ).length;
                     const totalAssigned = sfv.assignedEmployees.length;
 
@@ -1430,7 +1445,7 @@ export function CompanyAttendanceView({
                                   </TableCell>
                                   <TableCell className="text-xs text-slate-400">—</TableCell>
                                   <TableCell className="text-xs text-slate-500">
-                                    {sfv.isGlobal ? `${sfv.markedVisits.length} marked` : "—"}
+                                    {sfv.isGlobal ? `${markedCount} marked` : "—"}
                                   </TableCell>
                                   <TableCell className="text-right">
                                     <Badge variant="outline" className="text-[11px]">
@@ -1440,7 +1455,7 @@ export function CompanyAttendanceView({
                                 </TableRow>
                               ) : (
                                 sfv.assignedEmployees.map((emp, empIdx) => {
-                                  const marked = sfv.markedVisits.find((mv) => mv.employeeId === emp.id);
+                                  const marked = markedVisits.find((mv) => mv.employeeId === emp.id);
                                   const statusLabel = marked
                                     ? "Marked"
                                     : windowState === "CLOSED"
@@ -1574,12 +1589,6 @@ export function CompanyAttendanceView({
           </Card>
         </TabsContent>
 
-        {/* 7. Super Admin Live Employee Location Tracking */}
-        {isSuperAdmin && (
-          <TabsContent value="tracking">
-            <EmployeeTrackingView />
-          </TabsContent>
-        )}
       </Tabs>
 
       {/* Add / Edit Geofence Location Modal (All vs Specific Person + Place Search + Map Picker) */}
@@ -1693,14 +1702,14 @@ export function CompanyAttendanceView({
                 <Input
                   required
                   placeholder="e.g. Sanand Client Site"
-                  value={newLoc.name}
+                  aria-label="Worksite name" value={newLoc.name}
                   onChange={(e) => setNewLoc({ ...newLoc, name: e.target.value })}
                 />
               </div>
               <div className="space-y-1">
                 <Label>Site Type</Label>
                 <Select
-                  value={newLoc.type}
+                  aria-label="Worksite type" value={newLoc.type}
                   onChange={(e) => {
                     const nextType = e.target.value as WorkLocationType;
                     setNewLoc((prev) => ({
@@ -1755,7 +1764,7 @@ export function CompanyAttendanceView({
                     <Input
                       type="date"
                       required
-                      value={newLoc.visitDate}
+                      aria-label="Visit date" value={newLoc.visitDate}
                       onChange={(e) =>
                         setNewLoc({ ...newLoc, visitDate: e.target.value })
                       }
@@ -1763,11 +1772,11 @@ export function CompanyAttendanceView({
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">Start Time *</Label>
+                    <Label className="text-xs">Start Time (IST) *</Label>
                     <Input
                       type="time"
                       required
-                      value={newLoc.visitTime}
+                      aria-label="Visit start time IST" value={newLoc.visitTime}
                       onChange={(e) =>
                         setNewLoc({ ...newLoc, visitTime: e.target.value })
                       }
@@ -1781,7 +1790,7 @@ export function CompanyAttendanceView({
                       min={15}
                       max={1440}
                       required
-                      value={newLoc.visitDurationMins}
+                      aria-label="Visit duration in minutes" value={newLoc.visitDurationMins}
                       onChange={(e) =>
                         setNewLoc({
                           ...newLoc,
@@ -1909,7 +1918,7 @@ export function CompanyAttendanceView({
                 <Label className="text-xs">Latitude *</Label>
                 <Input
                   type="number"
-                  step="0.000001"
+                  step="any" min={-90} max={90} aria-label="Latitude"
                   required
                   value={newLoc.latitude}
                   onChange={(e) =>
@@ -1921,7 +1930,7 @@ export function CompanyAttendanceView({
                 <Label className="text-xs">Longitude *</Label>
                 <Input
                   type="number"
-                  step="0.000001"
+                  step="any" min={-180} max={180} aria-label="Longitude"
                   required
                   value={newLoc.longitude}
                   onChange={(e) =>
@@ -1936,7 +1945,7 @@ export function CompanyAttendanceView({
                   min={30}
                   max={10000}
                   required
-                  value={newLoc.radiusMeters}
+                  aria-label="Radius in metres" value={newLoc.radiusMeters}
                   onChange={(e) =>
                     setNewLoc({ ...newLoc, radiusMeters: Number(e.target.value) })
                   }
@@ -2021,6 +2030,12 @@ export function CompanyAttendanceView({
 
               {!editOpen ? (
                 <div className="space-y-4">
+                  <div className="space-y-1 text-sm">
+                    <p>{ATTENDANCE_CHIP_CONFIG[selectedRow.status].label} · {duration(selectedRow.workMinutes)} worked · {duration(selectedRow.overtimeMinutes)} OT</p>
+                    <p>In · {formatDateTimeIN(selectedRow.checkInAt)} · {locationText(selectedRow.checkInAddress,selectedRow.checkInLat,selectedRow.checkInLng)}</p>
+                    <p>Out · {formatDateTimeIN(selectedRow.checkOutAt)} · {locationText(selectedRow.checkOutAddress,selectedRow.checkOutLat,selectedRow.checkOutLng)}</p>
+                    {selectedRow.remarks && <p>{selectedRow.remarks}</p>}
+                  </div>
                   {selectedRow.punches.length === 0 ? (
                     <p className="text-sm text-slate-500">
                       No biometric punches recorded for this record.
@@ -2094,6 +2109,7 @@ export function CompanyAttendanceView({
                         variant="outline"
                         onClick={() => {
                           setEditForm({
+                            checkInAt: istInput(selectedRow.checkInAt), checkOutAt: istInput(selectedRow.checkOutAt),
                             status: selectedRow.status,
                             workMinutes: selectedRow.workMinutes,
                             overtimeMinutes: selectedRow.overtimeMinutes,
@@ -2114,7 +2130,7 @@ export function CompanyAttendanceView({
                     <div className="space-y-1">
                       <Label>Status</Label>
                       <Select
-                        value={editForm.status}
+                        aria-label="Edit status" value={editForm.status}
                         onChange={(e) =>
                           setEditForm({ ...editForm, status: e.target.value as AttendanceStatus })
                         }
@@ -2125,13 +2141,15 @@ export function CompanyAttendanceView({
                         <option value="ABSENT">Absent</option>
                         <option value="ON_LEAVE">On Leave</option>
                         <option value="FIELD_VISIT">Field Visit</option>
+                        <option value="HOLIDAY">Holiday</option>
+                        <option value="WEEKLY_OFF">Weekly Off</option>
                       </Select>
                     </div>
                     <div className="space-y-1">
                       <Label>Work Minutes</Label>
                       <Input
                         type="number"
-                        value={editForm.workMinutes}
+                        min={0} max={1440} required aria-label="Work minutes" value={editForm.workMinutes}
                         onChange={(e) =>
                           setEditForm({ ...editForm, workMinutes: Number(e.target.value) })
                         }
@@ -2141,7 +2159,7 @@ export function CompanyAttendanceView({
                       <Label>OT Minutes</Label>
                       <Input
                         type="number"
-                        value={editForm.overtimeMinutes}
+                        min={0} max={1440} required aria-label="Overtime minutes" value={editForm.overtimeMinutes}
                         onChange={(e) =>
                           setEditForm({ ...editForm, overtimeMinutes: Number(e.target.value) })
                         }
@@ -2149,10 +2167,16 @@ export function CompanyAttendanceView({
                     </div>
                   </div>
                   <div className="space-y-1">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label>Check-in (IST)<Input type="datetime-local" value={editForm.checkInAt} onChange={e=>setEditForm({...editForm,checkInAt:e.target.value})}/></label>
+                      <label>Check-out (IST)<Input type="datetime-local" value={editForm.checkOutAt} onChange={e=>setEditForm({...editForm,checkOutAt:e.target.value})}/></label>
+                    </div>
+                    <p className="text-xs text-slate-500">Enter net work minutes after breaks, including OT. Changing OT minutes requires a new approval. Original punch evidence is preserved.</p>
+                    <label>Remarks<Input maxLength={500} value={editForm.remarks} onChange={e=>setEditForm({...editForm,remarks:e.target.value})}/></label>
                     <Label>Audit Edit Reason *</Label>
                     <Input
                       required
-                      placeholder="Explain why attendance was edited..."
+                      minLength={3} maxLength={500} placeholder="Explain why attendance was edited..."
                       value={editForm.editReason}
                       onChange={(e) => setEditForm({ ...editForm, editReason: e.target.value })}
                     />
@@ -2161,7 +2185,7 @@ export function CompanyAttendanceView({
                     <Button type="button" variant="outline" onClick={() => setEditOpen(false)}>
                       Cancel
                     </Button>
-                    <Button type="submit" variant="accent">
+                    <Button type="submit" variant="accent" disabled={savingEdit}>
                       Save Edit
                     </Button>
                   </DialogFooter>

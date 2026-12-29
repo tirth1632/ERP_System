@@ -49,6 +49,7 @@ export async function PATCH(
   }
 
   const result = await updateCustomer(user, id, parsed.data, request);
+  if ("error" in result) return NextResponse.json({ error: result.error }, { status: 400 });
   if (result.forbidden) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }

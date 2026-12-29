@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireApiAuth } from "@/lib/rbac";
+import { hasPermission, requireApiAuth } from "@/lib/rbac";
 import { createQuotation, listQuotations } from "@/modules/crm/crm.service";
 import { createQuotationSchema } from "@/modules/crm/validators";
 
@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const { user, error } = await requireApiAuth("quotations:read");
   if (error) return error;
+  if (!hasPermission(user, "leads:read")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { searchParams } = new URL(request.url);
   const quotations = await listQuotations(user, {
@@ -21,6 +22,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const { user, error } = await requireApiAuth("quotations:write");
   if (error) return error;
+  if (!hasPermission(user, "leads:read")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const body = await request.json();
   const parsed = createQuotationSchema.safeParse(body);

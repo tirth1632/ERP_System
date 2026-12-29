@@ -26,6 +26,9 @@ import { FACE_STATUS_BADGE } from "@/components/hrm/face/face-enrollment-flow";
 export interface EmployeeRowItem {
   id: string;
   empCode: string;
+  branch?: string;
+  verifiedDocs?: number;
+  requiredDocs?: number;
   fullName: string;
   firstName: string;
   lastName: string;
@@ -126,6 +129,10 @@ export function EmployeeBarCard({
               <Building className="h-3.5 w-3.5 text-slate-400" />
               {employee.department?.name ?? "Unassigned"}
             </span>
+            {employee.branch && <span>{employee.branch}</span>}
+            {!!employee.requiredDocs && <span className={employee.requiredDocs===employee.verifiedDocs?"text-emerald-700":"text-amber-700"}>
+              {employee.verifiedDocs}/{employee.requiredDocs} documents verified ({Math.round(100*(employee.verifiedDocs??0)/employee.requiredDocs)}%)
+            </span>}
             {employee.workLocation && (
               <span className="inline-flex items-center gap-1">
                 <MapPin className="h-3.5 w-3.5 text-slate-400" />

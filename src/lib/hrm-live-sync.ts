@@ -4,6 +4,17 @@ import { useEffect, useRef } from "react";
 
 const HRM_LIVE_UPDATE_EVENT = "joyus:hrm-live-update";
 
+// DOM events only reach the current window. Refresh visible HRM views for changes made on other devices.
+export function useHrmPolling(enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) emitHrmLiveUpdate("remote");
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [enabled]);
+}
+
 export interface HrmLiveUpdateDetail {
   source?: string;
   ts: number;

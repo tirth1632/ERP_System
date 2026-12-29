@@ -839,6 +839,7 @@ export function isPayrollMonthLocked(
 export function shouldEscalateNewLeaveToHr(params: {
   hasReportingManager: boolean;
   reportingManagerOnLeaveToday: boolean;
+  isRequesterHead?: boolean;
   totalDeductibleDays: number;
   managerApprovalMaxDays: number;
   requiresHrForBackdate: boolean;
@@ -846,7 +847,9 @@ export function shouldEscalateNewLeaveToHr(params: {
   backdatedMaxDays: number;
 }): { requiresHr: boolean; reasons: string[] } {
   const reasons: string[] = [];
-  if (!params.hasReportingManager) {
+  if (params.isRequesterHead) {
+    reasons.push("HEAD_REQUEST_REQUIRES_ADMIN");
+  } else if (!params.hasReportingManager) {
     reasons.push("NO_REPORTING_MANAGER");
   } else if (params.reportingManagerOnLeaveToday) {
     reasons.push("MANAGER_ON_LEAVE");
@@ -880,9 +883,14 @@ export function shouldAutoEscalateLeavePending(params: {
 export function canActorApproveLeave(params: {
   actorHrmRole: HrmRole;
   actorEmployeeId: string | null;
+  actorDepartmentId?: string | null;
+  actorActingDepartmentIds?: string[];
+  actorActingForHeadIds?: string[];
   actorIsSuperAdmin?: boolean;
   targetEmployeeId: string;
   targetManagerId: string | null;
+  targetDepartmentId?: string | null;
+  targetHrmRole?: HrmRole | null;
   approvalStage: string;
   requiresHrApproval: boolean;
   status: ApprovalStatus;
@@ -904,11 +912,37 @@ export function canActorApproveLeave(params: {
     return { allowed: true };
   }
 
-  if (params.actorHrmRole === HrmRole.MANAGER && params.actorEmployeeId) {
-    if (params.targetManagerId !== params.actorEmployeeId) {
+  const isActing =
+    (params.actorActingDepartmentIds?.length ?? 0) > 0 ||
+    (params.actorActingForHeadIds?.length ?? 0) > 0;
+
+  if ((params.actorHrmRole === HrmRole.MANAGER || isActing) && params.actorEmployeeId) {
+    const isTargetActingMatch = Boolean(
+      (params.targetManagerId && params.actorActingForHeadIds?.includes(params.targetManagerId)) ||
+        (params.targetDepartmentId &&
+          params.actorActingDepartmentIds?.includes(params.targetDepartmentId))
+    );
+    if (
+      (params.targetHrmRole === HrmRole.MANAGER || params.targetHrmRole === HrmRole.HR_ADMIN) &&
+      !isTargetActingMatch
+    ) {
       return {
         allowed: false,
-        reason: "Managers can only approve leave for their direct reporting team.",
+        reason: "Requests raised by a Department Head require Admin approval.",
+      };
+    }
+    const inTeam =
+      params.targetManagerId === params.actorEmployeeId ||
+      Boolean(
+        params.actorDepartmentId &&
+          params.targetDepartmentId &&
+          params.actorDepartmentId === params.targetDepartmentId
+      ) ||
+      isTargetActingMatch;
+    if (!inTeam) {
+      return {
+        allowed: false,
+        reason: "Managers can only approve leave for their department or reporting team.",
       };
     }
     if (params.approvalStage === "HR_PENDING") {

@@ -1,17 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import {
   Download,
   FileSpreadsheet,
@@ -56,8 +46,10 @@ export function ExpensesWorkspaceView({
   navSeq?: number;
 }) {
   const [subTab, setSubTab] = useState(
-    initialFieldVisitId ? "claims" : initialSubtab || "dashboard"
+    initialFieldVisitId ? "claims" : initialSubtab || "claims"
   );
+  const [search, setSearch] = useState("");
+  const editing = useRef(false);
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [departmentId, setDepartmentId] = useState("ALL");
   const [loading, setLoading] = useState(true);
@@ -78,19 +70,20 @@ export function ExpensesWorkspaceView({
   }, [initialFieldVisitId]);
 
   useEffect(() => {
-    if (initialSubtab) setSubTab(initialSubtab);
+    setSubTab(initialSubtab || "claims");
   }, [initialSubtab, navSeq]);
 
+  const refreshId = useRef(0);
   const loadWorkspace = useCallback(async () => {
+    const id = ++refreshId.current;
     setLoading(true);
     try {
-      const qs = new URLSearchParams();
-      if (statusFilter !== "ALL") qs.set("statusFilter", statusFilter);
-      if (departmentId !== "ALL") qs.set("departmentId", departmentId);
-      const res = await fetch(`/api/hrm/expenses?${qs.toString()}`, { cache: "no-store" });
+      const res = await fetch("/api/hrm/expenses", { cache: "no-store" });
       const json = (await res.json()) as ExpenseWorkspacePayload & { error?: string };
+      if (id !== refreshId.current) return;
       if (!res.ok) throw new Error(json.error || "Failed loading expenses");
       setData(json);
+      if (editing.current) return;
       setNoReceiptLimit(json.policy.noReceiptLimit);
       setClaimWindowDays(json.policy.claimWindowDays);
       setStage3Limit(json.policy.stage3ApprovalLimit);
@@ -99,11 +92,13 @@ export function ExpensesWorkspaceView({
       setTwoWRate(Number(json.policy.vehicleRates.TWO_WHEELER ?? 4.5));
       setCarRate(Number(json.policy.vehicleRates.CAR ?? 10));
     } catch (e) {
+      if (id !== refreshId.current) return;
+      setData(null);
       toast.error(e instanceof Error ? e.message : "Error");
     } finally {
-      setLoading(false);
+      if (id === refreshId.current) setLoading(false);
     }
-  }, [statusFilter, departmentId]);
+  }, []);
 
   useEffect(() => {
     void loadWorkspace();
@@ -123,13 +118,14 @@ export function ExpensesWorkspaceView({
           stage3ApprovalLimit: stage3Limit,
           autoEscalateDays: escalateDays,
           distanceMismatchPercent: distPct,
-          vehicleRates: { TWO_WHEELER: twoWRate, CAR: carRate, COMMERCIAL: 14 },
+          vehicleRates: { TWO_WHEELER: twoWRate, CAR: carRate,  },
           changeReason: changeReason || "Policy limits updated",
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Save failed");
       toast.success("Expense policies updated & version history logged.");
+      editing.current = false;
       setChangeReason("");
       void loadWorkspace();
       emitHrmLiveUpdate("expenses");
@@ -147,11 +143,23 @@ export function ExpensesWorkspaceView({
       </div>
     );
   }
-  if (!data) return null;
+  if (!data) return <Button onClick={() => void loadWorkspace()}>Retry loading expenses</Button>;
+  const canReview = data.canApproveManager || data.canApproveAccounts;
+  const activeTab = (subTab === "approvals" && canReview) || (subTab === "payouts" && data.canApproveAccounts) ||
+    subTab === "advances" || subTab === "policies" ? subTab : "claims";
+  const navigate = (key: string) => {
+    setSubTab(key);
+    window.history.replaceState(null, "", "/account?tab=expenses&subtab=" + key);
+  };
+  const filtered = data.claims.filter(c => (statusFilter === "ALL" || c.status === statusFilter) &&
+    (departmentId === "ALL" || c.departmentName === departmentId) &&
+    [c.title,c.employeeName,c.empCode,c.claimNumber,c.customer?.companyName].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
+  const pending = data.claims.filter(c => c.status.startsWith("PENDING")).reduce((sum,c) => sum+c.amount,0);
+  const approved = data.claims.filter(c => c.status === "APPROVED" && !c.reversalOfClaimId).reduce((sum,c) => sum+c.approvedAmount,0);
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
+      <div className="joy-rules flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
             <Receipt className="h-5 w-5" />
@@ -161,13 +169,33 @@ export function ExpensesWorkspaceView({
               {data.scope === "SELF" ? "My Expenses & Advances" : "Expenses & Reimbursements"}
             </h2>
             <p className="text-xs text-slate-500">
-              2-Stage Manager &rarr; Accounts (+ Stage 3 HR &gt; {formatINR(data.policy.stage3ApprovalLimit)}) &bull; Policy checks &amp; advance settlement active
+              Attach a receipt for expenses over {formatINR(data.policy.noReceiptLimit)}. Submit within {data.policy.claimWindowDays} days.
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-40">
+        <Button size="sm" variant="outline" onClick={() => navigate(activeTab === "policies" ? "claims" : "policies")}>{activeTab === "policies" ? "Back to claims" : "Expense rules"}</Button>
+      </div>
+      <Tabs value={activeTab} onValueChange={navigate} className="space-y-4">
+        <TabsList className="flex flex-wrap h-auto gap-1 bg-slate-100 p-1">
+          <TabsTrigger value="claims">Claims</TabsTrigger>
+          {canReview && <TabsTrigger value="approvals">Approvals</TabsTrigger>}
+          <TabsTrigger value="advances"><span className="hidden sm:inline">Travel&nbsp;</span>Advances</TabsTrigger>
+          {data.canApproveAccounts && <TabsTrigger value="payouts">Payments</TabsTrigger>}
+          {activeTab === "policies" && <TabsTrigger value="policies">Expense rules</TabsTrigger>}
+        </TabsList>
+        <TabsContent value="claims" className="space-y-4">
+          <div className="joy-stats">
+            <div data-tone="honey">Awaiting approval<strong>{formatINR(pending)}</strong></div>
+            <div data-tone="sky">Approved before advances<strong>{formatINR(approved)}</strong></div>
+            <div data-tone="mint">Reimbursed this month<strong>{formatINR(data.dashboard.cards.paidThisMonth)}</strong></div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input className="min-w-40 flex-1 max-sm:basis-full" aria-label="Search claims" placeholder="Find a claim, employee or customer" value={search} onChange={e=>setSearch(e.target.value)}/>
+          <Select aria-label="Claim status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-40">
             <option value="ALL">All Statuses</option>
+            <option value="DRAFT">Draft</option>
+            <option value="SENT_BACK">Sent Back</option>
+            <option value="WITHDRAWN">Withdrawn</option>
             <option value="PENDING_MANAGER">Pending Manager</option>
             <option value="PENDING_ACCOUNTS">Pending Accounts</option>
             <option value="PENDING_HR">Pending HR</option>
@@ -176,115 +204,42 @@ export function ExpensesWorkspaceView({
             <option value="REJECTED">Rejected</option>
           </Select>
           {data.scope !== "SELF" && (
-            <Select value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} className="w-44">
+            <Select aria-label="Department" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} className="w-44">
               <option value="ALL">All Departments</option>
-              {data.masters.departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              {data.masters.departments.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
             </Select>
           )}
-        </div>
-      </div>
 
-      <Tabs value={subTab} onValueChange={setSubTab} className="space-y-4">
-        <TabsList className="flex flex-wrap h-auto gap-1 bg-slate-100 p-1">
-          <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
-          <TabsTrigger value="claims">Claims</TabsTrigger>
-          <TabsTrigger value="approvals">Approvals</TabsTrigger>
-          <TabsTrigger value="advances">Advances</TabsTrigger>
-          <TabsTrigger value="payouts">Payouts</TabsTrigger>
-          <TabsTrigger value="policies">Policies</TabsTrigger>
-          <TabsTrigger value="reports">Reports</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="dashboard" className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <Card><CardHeader className="pb-1"><CardDescription>Pending Manager</CardDescription><CardTitle className="text-2xl text-amber-700">{data.dashboard.cards.pendingManager}</CardTitle></CardHeader></Card>
-            <Card><CardHeader className="pb-1"><CardDescription>Pending Accounts / HR</CardDescription><CardTitle className="text-2xl text-blue-700">{data.dashboard.cards.pendingAccounts}</CardTitle></CardHeader></Card>
-            <Card><CardHeader className="pb-1"><CardDescription>Approved (Awaiting Payout)</CardDescription><CardTitle className="text-2xl text-emerald-700">{data.dashboard.cards.approvedAwaitingPayout}</CardTitle></CardHeader></Card>
-            <Card><CardHeader className="pb-1"><CardDescription>Paid This Month</CardDescription><CardTitle className="text-2xl text-slate-900">{formatINR(data.dashboard.cards.paidThisMonth)}</CardTitle></CardHeader></Card>
-            <Card><CardHeader className="pb-1"><CardDescription>Policy Flags Detected</CardDescription><CardTitle className="text-2xl text-rose-700">{data.dashboard.cards.policyViolationsFlagged}</CardTitle></CardHeader></Card>
+            <Button variant="ghost" onClick={()=>{setSearch("");setStatusFilter("ALL");setDepartmentId("ALL")}}>Clear</Button>
+            {data.scope === "COMPANY" && <details><summary className="cursor-pointer text-sm">Download all claims</summary>                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => window.open("/api/hrm/expenses/export?type=EXPENSE_REPORT&format=EXCEL", "_blank")}>
+                    <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> Excel
+                  </Button>
+                  <Button size="sm" onClick={() => window.open("/api/hrm/expenses/export?type=EXPENSE_REPORT&format=PDF", "_blank")}>
+                    <Download className="mr-1.5 h-3.5 w-3.5" /> PDF
+                  </Button>
+                </div>
+</details>}
           </div>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader><CardTitle className="text-sm">Spend by Category</CardTitle></CardHeader>
-              <CardContent className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.dashboard.spendByCategory}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="category" />
-                    <YAxis />
-                    <Tooltip />
-                    <Bar dataKey="amount" name="Spend (INR)" fill="#d97706" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader><CardTitle className="text-sm">Department Spend vs Monthly Budget</CardTitle></CardHeader>
-              <CardContent className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.dashboard.spendByDepartment}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="department" />
-                    <YAxis />
-                    <Tooltip />
-                    <Legend />
-                    <Bar dataKey="actual" name="Actual Spend" fill="#0f766e" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="budget" name="Budget" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <Card>
-              <CardHeader className="pb-2"><CardTitle className="text-sm">Spend by Month</CardTitle></CardHeader>
-              <CardContent className="h-52">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.dashboard.spendByMonth}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="month" />
-                    <YAxis />
-                    <Tooltip />
-                    <Bar dataKey="amount" name="Total Claims" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader className="pb-2"><CardTitle className="text-sm">Top Claimants</CardTitle></CardHeader>
-              <CardContent className="text-xs space-y-1.5">
-                {data.dashboard.topClaimants.map((c) => (
-                  <div key={c.name} className="flex justify-between border-b pb-1">
-                    <span>{c.name} ({c.count} claims)</span>
-                    <strong>{formatINR(c.total)}</strong>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
-
-        <TabsContent value="claims">
+          {filtered.length !== data.claims.length && <p role="status" className="text-sm">Showing {filtered.length} of {data.claims.length} claims</p>}
           <ClaimsSubtab
-            data={data}
+            data={{...data, claims:filtered}}
             preselectedVisitId={initialFieldVisitId}
             onClearPreselectedVisit={onClearFieldVisitId}
             onReload={loadWorkspace}
           />
         </TabsContent>
-        <TabsContent value="approvals"><ApprovalsSubtab data={data} onReload={loadWorkspace} /></TabsContent>
+          {canReview && <TabsContent value="approvals"><ApprovalsSubtab data={data} onReload={loadWorkspace} /></TabsContent>}
         <TabsContent value="advances"><AdvancesSubtab data={data} onReload={loadWorkspace} /></TabsContent>
-        <TabsContent value="payouts"><PayoutsSubtab data={data} onReload={loadWorkspace} /></TabsContent>
+          {data.canApproveAccounts && <TabsContent value="payouts"><PayoutsSubtab data={data} onReload={loadWorkspace} /></TabsContent>}
 
         <TabsContent value="policies" className="space-y-4">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
-                <CardTitle className="text-base">Expense Limits, Per-Km Rates &amp; Tax Treatment Note</CardTitle>
+                <CardTitle className="text-base">Expense limits and travel rates</CardTitle>
                 <CardDescription>
-                  Tax Note: Actual bill reimbursements are tagged separately from fixed allowances; leave final Income Tax treatment to the CA.
+                  These limits apply to all new claims.
                 </CardDescription>
               </div>
               {data.canEditPolicies && (
@@ -293,7 +248,8 @@ export function ExpensesWorkspaceView({
                 </Button>
               )}
             </CardHeader>
-            <CardContent className="grid gap-3 sm:grid-cols-3">
+            <CardContent>
+              <fieldset onChange={() => { editing.current = true; }} disabled={!data.canEditPolicies} className="grid gap-3 sm:grid-cols-3">
               <div><Label>No-Receipt Limit (INR)</Label><Input type="number" value={noReceiptLimit} onChange={(e) => setNoReceiptLimit(Number(e.target.value))} /></div>
               <div><Label>Claim Window (Days Back)</Label><Input type="number" value={claimWindowDays} onChange={(e) => setClaimWindowDays(Number(e.target.value))} /></div>
               <div><Label>Stage 3 HR Approval Limit (INR)</Label><Input type="number" value={stage3Limit} onChange={(e) => setStage3Limit(Number(e.target.value))} /></div>
@@ -301,7 +257,8 @@ export function ExpensesWorkspaceView({
               <div><Label>GPS Distance Mismatch Threshold (%)</Label><Input type="number" value={distPct} onChange={(e) => setDistPct(Number(e.target.value))} /></div>
               <div><Label>Two-Wheeler Rate (INR/km)</Label><Input type="number" step="0.5" value={twoWRate} onChange={(e) => setTwoWRate(Number(e.target.value))} /></div>
               <div><Label>Car Rate (INR/km)</Label><Input type="number" step="0.5" value={carRate} onChange={(e) => setCarRate(Number(e.target.value))} /></div>
-              <div className="sm:col-span-2"><Label>Revision Reason (Audit Log)</Label><Input value={changeReason} onChange={(e) => setChangeReason(e.target.value)} placeholder="Effective-from revision note..." /></div>
+              {data.canEditPolicies && <div className="sm:col-span-2"><Label>Revision Reason (Audit Log)</Label><Input value={changeReason} onChange={(e) => setChangeReason(e.target.value)} placeholder="Effective-from revision note..." /></div>}
+              </fieldset>
             </CardContent>
           </Card>
 
@@ -326,43 +283,6 @@ export function ExpensesWorkspaceView({
           </Card>
         </TabsContent>
 
-        <TabsContent value="reports" className="space-y-4">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle className="text-base">Expense Analytics, Customer Cost &amp; Audit Reports</CardTitle>
-                <CardDescription>Filterable claims, CRM customer selling costs, policy violation breakdown &amp; advance ageing.</CardDescription>
-              </div>
-              {data.canApproveAccounts && (
-                <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={() => window.open("/api/hrm/expenses/export?type=EXPENSE_REPORT&format=EXCEL", "_blank")}>
-                    <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> Excel
-                  </Button>
-                  <Button size="sm" onClick={() => window.open("/api/hrm/expenses/export?type=EXPENSE_REPORT&format=PDF", "_blank")}>
-                    <Download className="mr-1.5 h-3.5 w-3.5" /> PDF
-                  </Button>
-                </div>
-              )}
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader><TableRow><TableHead>CRM Customer</TableHead><TableHead>Employee</TableHead><TableHead>Category</TableHead><TableHead className="text-right">Claimed</TableHead><TableHead className="text-right">Approved</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
-                <TableBody>
-                  {data.claims.filter((c) => c.customer || c.approvedAmount < c.amount || c.status === "REJECTED").map((c) => (
-                    <TableRow key={c.id}>
-                      <TableCell className="text-xs font-medium">{c.customer ? `${c.customer.companyName} (${c.customer.customerCode})` : "Internal / Tour"}</TableCell>
-                      <TableCell className="text-xs">{c.employeeName}</TableCell>
-                      <TableCell className="text-xs">{c.category}</TableCell>
-                      <TableCell className="text-right text-xs">{formatINR(c.amount)}</TableCell>
-                      <TableCell className="text-right text-xs font-semibold">{formatINR(c.approvedAmount)}</TableCell>
-                      <TableCell><Badge variant="secondary">{c.status}</Badge></TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
       </Tabs>
     </div>
   );

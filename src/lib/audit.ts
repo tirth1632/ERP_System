@@ -10,9 +10,28 @@ interface AuditParams {
     | "STAGE_CHANGE"
     | "CONVERT"
     | "LOGIN"
+    | "LOGIN_FAILED"
+    | "LOGOUT_ALL"
+    | "PASSWORD_CHANGE"
+    | "PASSWORD_SET_VIA_INVITE"
+    | "PASSWORD_RESET"
+    | "USER_CREATE"
+    | "USER_UPDATE"
+    | "USER_DEACTIVATE"
+    | "USER_REACTIVATE"
+    | "USER_AUTO_DEACTIVATE"
+    | "USER_FORCE_LOGOUT"
+    | "USER_UNLOCK"
+    | "USER_INVITE_SENT"
+    | "ROLE_CHANGE"
+    | "PERMISSION_MATRIX_UPDATE"
+    | "PORTAL_ROLE_CREATE"
+    | "SECURITY_POLICY_UPDATE"
+    | "2FA_TOGGLE"
     | "REVISE"
     | "VIEW_SENSITIVE"
-    | "VIEW_BIOMETRIC";
+    | "VIEW_BIOMETRIC"
+    | (string & {});
   entityType: string;
   entityId: string;
   before?: unknown;
@@ -41,8 +60,15 @@ export async function logAudit({
       null;
     const userAgent = request?.headers.get("user-agent") ?? null;
 
-    const resolvedActorId =
+    let resolvedActorId: string | null =
       actorId && actorId !== "guest-admin" ? actorId : null;
+    if (resolvedActorId) {
+      const exists = await prisma.user.findUnique({
+        where: { id: resolvedActorId },
+        select: { id: true },
+      });
+      if (!exists) resolvedActorId = null;
+    }
 
     await prisma.auditLog.create({
       data: {

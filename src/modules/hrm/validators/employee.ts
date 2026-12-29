@@ -10,12 +10,12 @@ import { z } from "zod";
 
 export const createEmployeeSchema = z.object({
   // Step 1: Personal
-  firstName: z.string().min(1, "First name is required").max(80),
-  lastName: z.string().min(1, "Last name is required").max(80),
+  firstName: z.string().trim().min(1, "First name is required").max(80),
+  lastName: z.string().trim().min(1, "Last name is required").max(80),
   email: z.string().email("Valid work email is required"),
   personalEmail: z.string().email().optional().or(z.literal("")).nullable(),
   phone: z.string().min(8, "Valid phone number required").max(20),
-  dateOfBirth: z.string().optional().nullable(),
+  dateOfBirth: z.string().date().optional().nullable(),
   gender: z.string().max(30).optional().nullable(),
   maritalStatus: z.string().max(30).optional().nullable(),
   bloodGroup: z.string().max(10).optional().nullable(),
@@ -29,17 +29,18 @@ export const createEmployeeSchema = z.object({
   empCode: z.string().max(30).optional(),
   userId: z.string().optional().nullable(),
   departmentId: z.string().min(1, "Department is required"),
-  designation: z.string().min(2, "Designation is required").max(100),
+  designation: z.string().trim().min(2, "Designation is required").max(100),
   grade: z.string().max(30).optional().nullable(),
   empGroup: z.nativeEnum(EmployeeGroup).default(EmployeeGroup.OFFICE),
   reportingManagerId: z.string().optional().nullable(),
+  orgBranchId: z.string().optional(),
   employmentType: z.nativeEnum(EmploymentType).default(EmploymentType.PERMANENT),
   workLocationId: z.string().min(1, "Work location is required"),
   shiftId: z.string().min(1, "Shift is required"),
   status: z.nativeEnum(EmployeeStatus).default(EmployeeStatus.ACTIVE),
   hrmRole: z.nativeEnum(HrmRole).default(HrmRole.EMPLOYEE),
   selfieRequiredOverride: z.boolean().optional().nullable(),
-  joiningDate: z.string().min(1, "Joining date is required"),
+  joiningDate: z.string().date("Enter a valid joining date"),
   probationEndDate: z.string().optional().nullable(),
 
   // Step 3: Bank & Compensation
@@ -47,7 +48,7 @@ export const createEmployeeSchema = z.object({
   bankAccountNumber: z.string().max(40).optional().nullable(),
   bankIfsc: z.string().max(20).optional().nullable(),
   bankBranch: z.string().max(100).optional().nullable(),
-  basicSalary: z.coerce.number().min(0).default(15000),
+  basicSalary: z.number().finite().min(0),
   hra: z.coerce.number().min(0).default(0),
   conveyanceAllowance: z.coerce.number().min(0).default(0),
   medicalAllowance: z.coerce.number().min(0).default(0),
@@ -62,6 +63,8 @@ export const createEmployeeSchema = z.object({
   uanNumber: z.string().max(30).optional().nullable(),
   esicNumber: z.string().max(30).optional().nullable(),
   dpdpConsentGiven: z.boolean().default(false),
+}).refine(data => !data.dateOfBirth || data.dateOfBirth < data.joiningDate, {
+  path: ["dateOfBirth"], message: "Date of birth must be earlier than the joining date",
 });
 
 export const updateEmployeeSchema = z.object({
@@ -91,6 +94,8 @@ export const updateEmployeeSchema = z.object({
   grade: z.string().max(30).optional().nullable(),
   empGroup: z.nativeEnum(EmployeeGroup).optional(),
   reportingManagerId: z.string().optional().nullable(),
+  orgBranchId: z.string().optional(),
+  trackingEnabled: z.boolean().optional(),
   employmentType: z.nativeEnum(EmploymentType).optional(),
   workLocationId: z.string().optional().nullable(),
   shiftId: z.string().optional().nullable(),

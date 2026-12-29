@@ -1,3 +1,5 @@
+import { documentReminders } from "@/modules/hrm/services/document-reminders";
+import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import { logAudit } from "@/lib/audit";
 import { isManagerOrHr, requireHrmActor } from "@/modules/hrm/rbac";
@@ -37,7 +39,12 @@ export async function POST(request: Request) {
     runDueScheduledReportsSweep(now),
   ]);
 
-  const summary = { ...result, escalatedRegularizations, leaveAutomation, expenseAutomation, reportsCache, scheduledReports };
+  const reminders = await documentReminders(now);
+  // Retention is opt-in. Only the authenticated scheduler may purge historical GPS samples.
+  const days = Number(process.env.HRM_LOCATION_RETENTION_DAYS);
+  const purged = cronSecret && headerSecret === cronSecret && Number.isSafeInteger(days) && days > 0 && days <= 36500
+    ? (await prisma.employeeLocationTrack.deleteMany({where:{capturedAt:{lt:new Date(+now-days*86400000)}}})).count : 0;
+  const summary = { reminders, purged, ...result, escalatedRegularizations, leaveAutomation, expenseAutomation, reportsCache, scheduledReports };
 
   await logAudit({
     actorId: actorUserId,

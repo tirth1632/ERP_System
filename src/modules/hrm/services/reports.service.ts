@@ -1,3 +1,4 @@
+import { payrollCost } from "@/modules/hrm/payroll/report-cost";
 import { EmployeeStatus, HrmRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { HrmActor, isAccountantOrHr, isHrAdmin } from "@/modules/hrm/rbac";
@@ -183,6 +184,8 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
   });
   const matchedEmpIds = matchingEmployees.map((e) => e.id);
   const matchedIdSet = new Set(matchedEmpIds);
+  const filtered = [filters.departmentId, filters.locationId, filters.employmentType,
+    filters.grade, filters.managerId, filters.status].some(v => v && v !== "ALL");
 
   // Pull read feeds in parallel (strictly respecting RBAC)
   const [
@@ -210,7 +213,7 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
       : null,
     canSeeSalary ? getPayrollCostAnalyticsFeed(actor, { from: range.from, to: range.to }) : null,
     allowedTabs.includes("EXPENSES") || allowedTabs.includes("OVERVIEW")
-      ? getExpensesAnalyticsFeed(actor, { from: range.from, to: range.to })
+      ? getExpensesAnalyticsFeed(actor, { from: range.from, to: range.to, employees: filtered ? matchedIdSet : undefined })
       : null,
     prisma.hrReportDailySummary.findMany({
       where: { departmentKey: "ALL" },
@@ -270,7 +273,7 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
   const prevAbsPct = computeAbsenteeismPct(prevAbsent, prevPresent + prevAbsent);
 
   const approvedOtRecs = attRecs.filter((r) => r.overtimeApproved && r.overtimeMinutes > 0);
-  const pendingOtRecs = attRecs.filter((r) => !r.overtimeApproved && r.overtimeMinutes > 0);
+  const pendingOtRecs = attRecs.filter((r) => !r.overtimeApproved && !r.overtimeRejectedAt && r.overtimeMinutes > 0);
   const approvedOtHours = round2(approvedOtRecs.reduce((s, r) => s + r.overtimeMinutes, 0) / 60);
   const approvedOtCost = round2(approvedOtRecs.reduce((s, r) => s + r.estimatedOtCost, 0));
   const prevOtCost = round2(
@@ -278,21 +281,33 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
   );
 
   // Payroll reconciliation (current period run vs previous run)
-  const regularRuns = (payrollFeed?.runs ?? []).filter((r) => r.runType === "REGULAR");
-  const curRun =
-    regularRuns.find((r) => r.month === curMonth && r.year === curYear) ??
-    regularRuns[regularRuns.length - 1] ??
-    null;
-  const prevRun = regularRuns.length >= 2 ? regularRuns[regularRuns.length - 2] : null;
+  const fromMonth = range.from.getUTCFullYear() * 12 + range.from.getUTCMonth() + 1;
+  const toMonth = curYear * 12 + curMonth;
+  const regularRuns = (payrollFeed?.runs ?? []).filter(r => r.runType === "REGULAR" &&
+    r.year * 12 + r.month <= toMonth).map(run => {
+    if (!filtered) return run;
+    const items = run.items.filter(item => matchedIdSet.has(item.employeeId));
+    const totalGross = round2(items.reduce((sum,item) => sum + item.grossEarnings, 0));
+    const totalEmployerCost = round2(items.reduce((sum,item) => sum + item.employerCost, 0));
+    return {
+      ...run, items, employeeCount: items.length, totalGross, totalEmployerCost,
+      totalCtcCost: round2(totalGross + totalEmployerCost),
+      totalDeductions: round2(items.reduce((sum,item) => sum + item.totalDeductions, 0)),
+      totalNetPay: round2(items.reduce((sum,item) => sum + item.netPay, 0)),
+    };
+  });
+  const curRun = regularRuns.find(r => r.month === curMonth && r.year === curYear) ?? null;
+  const prevRun = regularRuns.find(r => r.year * 12 + r.month === toMonth - 1) ?? null;
   const payrollCostTotal = curRun ? curRun.totalCtcCost : 0;
   const payrollGrossTotal = curRun ? curRun.totalGross : 0;
   const costPerEmployee = computeCostPerEmployee(payrollCostTotal, curRun?.employeeCount || headcountActive);
   const otPctPayroll = computeOvertimePctOfPayroll(approvedOtCost, payrollGrossTotal);
 
-  const payrollReconciliation = curRun
+  const register = payrollFeed?.runs.find(r => r.runType === "REGULAR" && r.year === curRun?.year && r.month === curRun?.month);
+  const payrollReconciliation = register
     ? checkReportReconciliation({
-        reportTotal: curRun.itemsGrossSum > 0 ? curRun.itemsGrossSum : curRun.totalGross,
-        sourceTotal: curRun.totalGross,
+        reportTotal: register.items.length ? register.itemsGrossSum : register.totalGross,
+        sourceTotal: register.totalGross,
       })
     : { reconciled: true, difference: 0 };
 
@@ -410,7 +425,7 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
 
   // Overtime above monthly threshold
   const otByEmpMap = new Map<string, { empCode: string; employeeName: string; departmentName: string; hours: number; cost: number; pendingHours: number }>();
-  for (const r of attRecs.filter((x) => x.overtimeMinutes > 0)) {
+  for (const r of attRecs.filter((x) => x.overtimeMinutes > 0 && !x.overtimeRejectedAt)) {
     const cur = otByEmpMap.get(r.employeeId) ?? {
       empCode: r.empCode,
       employeeName: r.employeeName,
@@ -429,7 +444,7 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
   }
 
   // Expense spend & ageing filtering
-  const scopedClaims = (expenseFeed?.claims ?? []).filter((c) => matchedIdSet.has(c.employeeId));
+  const scopedClaims = expenseFeed?.claims ?? [];
 
   // Filter saved custom reports visible to role + populate allowed columns
   const allowedSources = (Object.keys(CUSTOM_REPORT_WHITELIST) as CustomReportDataSource[]).filter(
@@ -485,7 +500,7 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
         headcount: c.headcountTotal,
         attritionRate: Number(c.attritionRate),
         absenteeismPct: computeAbsenteeismPct(c.absentDays, c.presentDays + c.absentDays),
-        payrollCost: canSeeSalary ? Number(c.payrollGross) + Number(c.payrollEmployerCost) : null,
+        payrollCost: canSeeSalary ? payrollCost(Number(c.payrollGross), Number(c.payrollEmployerCost)) : null,
         overtimeCost: canSeeSalary ? Number(c.overtimeCost) : null,
       })),
       payrollByDepartment: Array.from(deptPayrollMap.values()),
@@ -607,7 +622,7 @@ export async function getReportsWorkspace(actor: HrmActor, filters: ReportFilter
                 tds: round2(curRun.items.reduce((s, i) => s + i.tdsTax, 0)),
               }
             : null,
-          monthlySeries: regularRuns.map((r) => ({
+          monthlySeries: regularRuns.filter(r => r.year * 12 + r.month >= fromMonth).map((r) => ({
             period: `${String(r.month).padStart(2, "0")}/${String(r.year).slice(-2)}`,
             gross: r.totalGross,
             net: r.totalNetPay,

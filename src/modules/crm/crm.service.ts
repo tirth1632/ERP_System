@@ -1,3 +1,4 @@
+import { endOfCrmDay } from "@/modules/crm/calculations";
 import {
   ActivityType,
   FollowUpStatus,
@@ -5,7 +6,6 @@ import {
   LookupCategory,
   Prisma,
   QuotationStatus,
-  Role,
 } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -13,6 +13,7 @@ import { logAudit } from "@/lib/audit";
 import { normalizeEmail, normalizePhone } from "@/lib/phone";
 import { extractStateCodeFromGstin, findStateByNameOrCode } from "@/lib/states";
 import {
+  hasPermission,
   canAccessAssignedRecord,
   isRecordScopedToUser,
   ownershipWhereFilter,
@@ -39,7 +40,7 @@ import {
   updateLeadSchema,
 } from "@/modules/crm/validators";
 
-const LEAD_PREFIX = "JI-LD-";
+import { generateNextLeadNumber } from "./lead-number";
 const CUSTOMER_PREFIX = "JI-CUST-";
 
 export function resolveDbUserId(userId?: string | null): string | null {
@@ -47,8 +48,39 @@ export function resolveDbUserId(userId?: string | null): string | null {
   return userId;
 }
 
+function quoteScopeWhere(user: SessionUser): Prisma.QuotationWhereInput {
+  if (!hasPermission(user, "leads:read") || !hasPermission(user, "quotations:read")) {
+    return { id: { in: [] } };
+  }
+  const cell = user.matrix.quotations_orders;
+  if (cell.scope === "ALL" && !["ASSIGNED", "OWN"].includes(cell.accessLevel)) {
+    return ownershipWhereFilter(user);
+  }
+  return { OR: [{ assignedToId: user.id }, { assignedToId: null, createdById: user.id }] };
+}
+
+function relatedCounts(user: SessionUser) {
+  return {
+    select: {
+      activities: true,
+      followUps: { where: followUpScopeWhere(user) },
+      quotations: { where: { ...quoteScopeWhere(user), isLatestVersion: true } },
+    },
+  } as const;
+}
+
+async function checkLinks(user: SessionUser, input: { leadId?: string | null; customerId?: string | null }) {
+  const scope = ownershipWhereFilter(user);
+  if (input.leadId && !await prisma.lead.findFirst({
+    where: { id: input.leadId, deletedAt: null, ...scope }, select: { id: true },
+  })) throw new Error("Linked lead unavailable");
+  if (input.customerId && !await prisma.customer.findFirst({
+    where: { id: input.customerId, deletedAt: null, ...scope }, select: { id: true },
+  })) throw new Error("Linked customer unavailable");
+}
+
 function followUpScopeWhere(user: SessionUser): Prisma.FollowUpWhereInput {
-  if (!isRecordScopedToUser(user.role)) return {};
+  if (!isRecordScopedToUser(user)) return {};
   return { assignedToId: user.id };
 }
 
@@ -62,15 +94,6 @@ function resolveStateFields(stateInput?: string | null, codeInput?: string | nul
     state: found?.name ?? (stateInput?.trim() || null),
     stateCode: found?.code ?? (codeInput?.trim() || null),
   };
-}
-
-async function generateNextLeadNumber(tx: Prisma.TransactionClient): Promise<string> {
-  const rows = await tx.lead.findMany({
-    where: { leadNumber: { startsWith: LEAD_PREFIX } },
-    select: { leadNumber: true },
-  });
-  const nextSeq = extractMaxNumericSuffix(rows.map((r) => r.leadNumber), LEAD_PREFIX) + 1;
-  return `${LEAD_PREFIX}${String(nextSeq).padStart(4, "0")}`;
 }
 
 async function generateNextCustomerCode(tx: Prisma.TransactionClient): Promise<string> {
@@ -135,12 +158,11 @@ async function resolveDefaultAssigneeId(
 export async function getCrmSummary(user: SessionUser) {
   const leadScope = ownershipWhereFilter(user);
   const custScope = ownershipWhereFilter(user);
-  const quoteScope = ownershipWhereFilter(user);
+  const quoteScope = quoteScopeWhere(user);
   const fuScope = followUpScopeWhere(user);
 
   const now = new Date();
-  const endOfToday = new Date(now);
-  endOfToday.setHours(23, 59, 59, 999);
+  const endOfToday = endOfCrmDay(now);
 
   const [
     totalLeads,
@@ -186,7 +208,7 @@ export async function getCrmSummary(user: SessionUser) {
         dueAt: { lt: now },
       },
     }),
-    prisma.quotation.aggregate({
+    hasPermission(user, "quotations:read") ? prisma.quotation.aggregate({
       where: {
         ...quoteScope,
         isLatestVersion: true,
@@ -194,7 +216,7 @@ export async function getCrmSummary(user: SessionUser) {
       },
       _count: { id: true },
       _sum: { grandTotal: true },
-    }),
+    }) : null,
   ]);
 
   return {
@@ -205,17 +227,17 @@ export async function getCrmSummary(user: SessionUser) {
     totalCustomers,
     dueFollowUps,
     overdueFollowUps,
-    openQuotes: openQuotesAgg._count.id,
-    openQuotesValue: Number(openQuotesAgg._sum.grandTotal ?? 0),
+    openQuotes: openQuotesAgg?._count.id ?? 0,
+    openQuotesValue: Number(openQuotesAgg?._sum.grandTotal ?? 0),
   };
 }
 
-export async function getCrmMasters() {
+export async function getCrmMasters(user: SessionUser) {
   const [assignees, lookups, products, profile] = await Promise.all([
     prisma.user.findMany({
       where: {
         isActive: true,
-        role: { in: [Role.SUPER_ADMIN, Role.SALES_MANAGER, Role.SALES_EXECUTIVE] },
+        roleCode: { in: ["ADMIN", "SALES_HEAD", "EMPLOYEE"] },
       },
       select: { id: true, name: true, role: true },
       orderBy: { name: "asc" },
@@ -253,13 +275,13 @@ export async function getCrmMasters() {
   const rawTemplates = profile.whatsappTemplates as Partial<WhatsAppTemplates> | null;
 
   return {
-    assignees,
+    assignees: assignees.sort((a, b) => Number(b.id === user.id) - Number(a.id === user.id)),
     leadSources: lookups.filter((l) => l.category === LookupCategory.LEAD_SOURCE),
     lostReasons: lookups.filter((l) => l.category === LookupCategory.LOST_REASON),
     products: Array.from(
       new Map(products.map((v) => [v.product.id, { id: v.product.id, name: v.product.name, code: v.product.code }])).values()
     ),
-    variants: products.map((v) => ({
+    variants: (hasPermission(user, "quotations:read") ? products : []).map((v) => ({
       id: v.id,
       sku: v.sku,
       variantName: v.variantName,
@@ -406,7 +428,7 @@ export async function listLeads(
 
   const rows = await prisma.lead.findMany({
     where,
-    take: params?.limit ?? 100,
+    take: params?.limit,
     orderBy: [{ updatedAt: "desc" }],
     select: {
       id: true,
@@ -435,7 +457,7 @@ export async function listLeads(
       lostReasonNote: true,
       assignedTo: { select: { id: true, name: true } },
       products: { select: { product: { select: { id: true, name: true } } } },
-      _count: { select: { followUps: true, activities: true, quotations: true } },
+      _count: relatedCounts(user),
     },
   });
 
@@ -462,12 +484,13 @@ export async function getLeadDetail(user: SessionUser, id: string) {
         include: { createdBy: { select: { id: true, name: true } } },
       },
       followUps: {
+        where: followUpScopeWhere(user),
         orderBy: [{ status: "asc" }, { dueAt: "asc" }],
         take: 20,
         include: { assignedTo: { select: { id: true, name: true } } },
       },
       quotations: {
-        where: { isLatestVersion: true },
+        where: { ...quoteScopeWhere(user), isLatestVersion: true },
         orderBy: { quoteDate: "desc" },
         take: 10,
         select: {
@@ -539,7 +562,7 @@ export async function createLead(
   const normEmail = normalizeEmail(input.email);
   const resolvedState = resolveStateFields(input.state, input.stateCode);
   const actorId = resolveDbUserId(user.id);
-  const assignedToId = isRecordScopedToUser(user.role)
+  const assignedToId = isRecordScopedToUser(user)
     ? actorId
     : resolveDbUserId(input.assignedToId) ?? actorId;
 
@@ -592,7 +615,7 @@ export async function createLead(
         lostReason: { select: { id: true, label: true } },
         assignedTo: { select: { id: true, name: true } },
         products: { select: { product: { select: { id: true, name: true } } } },
-        _count: { select: { followUps: true, activities: true, quotations: true } },
+        _count: relatedCounts(user),
       },
     });
   });
@@ -678,7 +701,7 @@ export async function updateLead(
         estimatedValue: input.estimatedValue !== undefined ? input.estimatedValue : undefined,
         notes: input.notes !== undefined ? input.notes?.trim() || null : undefined,
         assignedToId:
-          input.assignedToId !== undefined && !isRecordScopedToUser(user.role)
+          input.assignedToId !== undefined && !isRecordScopedToUser(user)
             ? resolveDbUserId(input.assignedToId)
             : undefined,
       },
@@ -687,7 +710,7 @@ export async function updateLead(
         lostReason: { select: { id: true, label: true } },
         assignedTo: { select: { id: true, name: true } },
         products: { select: { product: { select: { id: true, name: true } } } },
-        _count: { select: { followUps: true, activities: true, quotations: true } },
+        _count: relatedCounts(user),
       },
     });
 
@@ -768,7 +791,7 @@ export async function convertLeadToCustomer(
     });
 
     await tx.lead.update({
-      where: { id: lead.id },
+      where: { id: lead.id, AND: { convertedCustomerId: null, deletedAt: null } },
       data: {
         stage: LeadStage.WON,
         convertedCustomerId: customer.id,
@@ -934,7 +957,7 @@ export async function listCustomers(
 
   const rows = await prisma.customer.findMany({
     where,
-    take: params?.limit ?? 100,
+    take: params?.limit,
     orderBy: [{ updatedAt: "desc" }],
     select: {
       id: true,
@@ -966,7 +989,7 @@ export async function listCustomers(
           isPrimary: true,
         },
       },
-      _count: { select: { quotations: true, followUps: true, activities: true } },
+      _count: relatedCounts(user),
     },
   });
 
@@ -985,12 +1008,13 @@ export async function getCustomerDetail(user: SessionUser, id: string) {
         include: { createdBy: { select: { id: true, name: true } } },
       },
       followUps: {
+        where: followUpScopeWhere(user),
         orderBy: [{ status: "asc" }, { dueAt: "asc" }],
         take: 20,
         include: { assignedTo: { select: { id: true, name: true } } },
       },
       quotations: {
-        where: { isLatestVersion: true },
+        where: { ...quoteScopeWhere(user), isLatestVersion: true },
         orderBy: { quoteDate: "desc" },
         take: 15,
         select: {
@@ -1050,7 +1074,7 @@ export async function createCustomer(
   request?: Request
 ) {
   const actorId = resolveDbUserId(user.id);
-  const assignedToId = isRecordScopedToUser(user.role)
+  const assignedToId = isRecordScopedToUser(user)
     ? actorId
     : resolveDbUserId(input.assignedToId) ?? actorId;
 
@@ -1092,7 +1116,7 @@ export async function createCustomer(
       include: {
         assignedTo: { select: { id: true, name: true } },
         contacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }] },
-        _count: { select: { quotations: true, followUps: true, activities: true } },
+        _count: relatedCounts(user),
       },
     });
   });
@@ -1132,11 +1156,32 @@ export async function updateCustomer(
     gstin
   );
 
-  const updated = await prisma.$transaction(async (tx) => {
-    const primaryContact =
-      (input.contactId ? existing.contacts.find((c) => c.id === input.contactId) : undefined) ??
-      existing.contacts[0];
+  const primaryContact = input.contactId
+    ? existing.contacts.find(contact => contact.id === input.contactId)
+    : existing.contacts[0];
+  if (input.contactId && !primaryContact) {
+    return { error: "Contact changed. Reload the customer and try again." } as const;
+  }
+  if (!primaryContact && (input.contactName || input.contactPhone || input.contactDesignation || input.contactEmail)
+    && (!input.contactName || !input.contactPhone)) {
+    return { error: "Provide both a name and phone number for the primary contact." } as const;
+  }
 
+  const updated = await prisma.$transaction(async (tx) => {
+    if (!primaryContact && input.contactName && input.contactPhone) {
+      await tx.customerContact.create({
+        data: {
+          customerId: id,
+          name: input.contactName,
+          designation: input.contactDesignation || null,
+          phone: input.contactPhone,
+          normalizedPhone: normalizePhone(input.contactPhone),
+          whatsappNumber: input.contactPhone,
+          email: normalizeEmail(input.contactEmail),
+          isPrimary: true,
+        },
+      });
+    }
     if (
       primaryContact &&
       (input.contactName !== undefined ||
@@ -1155,8 +1200,10 @@ export async function updateCustomer(
           phone: input.contactPhone !== undefined ? input.contactPhone.trim() : undefined,
           normalizedPhone:
             input.contactPhone !== undefined ? normalizePhone(input.contactPhone) : undefined,
-          whatsappNumber:
-            input.contactPhone !== undefined ? input.contactPhone.trim() : undefined,
+          whatsappNumber: input.contactPhone && (
+            !primaryContact.whatsappNumber ||
+            normalizePhone(primaryContact.whatsappNumber) === normalizePhone(primaryContact.phone)
+          ) ? input.contactPhone.trim() : undefined,
           email:
             input.contactEmail !== undefined ? normalizeEmail(input.contactEmail) : undefined,
         },
@@ -1188,14 +1235,14 @@ export async function updateCustomer(
         creditLimit: input.creditLimit !== undefined ? input.creditLimit : undefined,
         creditDays: input.creditDays !== undefined ? input.creditDays : undefined,
         assignedToId:
-          input.assignedToId !== undefined && !isRecordScopedToUser(user.role)
+          input.assignedToId !== undefined && !isRecordScopedToUser(user)
             ? resolveDbUserId(input.assignedToId)
             : undefined,
       },
       include: {
         assignedTo: { select: { id: true, name: true } },
         contacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }] },
-        _count: { select: { quotations: true, followUps: true, activities: true } },
+        _count: relatedCounts(user),
       },
     });
   });
@@ -1264,6 +1311,9 @@ export async function createActivity(
   }
 
   const actorId = resolveDbUserId(user.id);
+  if (input.quotationId && !await prisma.quotation.findFirst({
+    where: { AND: [{ id: input.quotationId }, quoteScopeWhere(user)] }, select: { id: true },
+  })) return { error: "Quotation unavailable", status: 404 as const };
   const created = await prisma.activity.create({
     data: {
       type: input.type,
@@ -1311,8 +1361,7 @@ export async function listFollowUps(
   };
 
   const now = new Date();
-  const endOfToday = new Date(now);
-  endOfToday.setHours(23, 59, 59, 999);
+  const endOfToday = endOfCrmDay(now);
 
   const filter = params?.filter ?? "PENDING";
   if (filter === "DUE") {
@@ -1326,7 +1375,7 @@ export async function listFollowUps(
 
   const rows = await prisma.followUp.findMany({
     where,
-    take: params?.limit ?? 100,
+    take: params?.limit,
     orderBy:
       filter === "COMPLETED" ? [{ completedAt: "desc" }] : [{ status: "asc" }, { dueAt: "asc" }],
     select: {
@@ -1380,8 +1429,9 @@ export async function createFollowUp(
   input: z.infer<typeof createFollowUpSchema>,
   request?: Request
 ) {
+  await checkLinks(user, input);
   const actorId = resolveDbUserId(user.id);
-  const assignedToId = isRecordScopedToUser(user.role)
+  const assignedToId = isRecordScopedToUser(user)
     ? await resolveDefaultAssigneeId(user.id, user.id)
     : await resolveDefaultAssigneeId(input.assignedToId, user.id);
 
@@ -1461,7 +1511,7 @@ export async function updateFollowUp(
 
   const updated = await prisma.$transaction(async (tx) => {
     const row = await tx.followUp.update({
-      where: { id: input.id },
+      where: { id: input.id, status: existing.status },
       data: {
         status: nextStatus,
         completedAt:
@@ -1495,7 +1545,7 @@ export async function updateFollowUp(
     });
 
     if (
-      input.logActivity &&
+      input.logActivity && existing.status !== FollowUpStatus.COMPLETED &&
       nextStatus === FollowUpStatus.COMPLETED &&
       (existing.leadId || existing.customerId)
     ) {
@@ -1577,7 +1627,7 @@ export async function listQuotations(
   params?: { search?: string; status?: string; limit?: number }
 ) {
   const where: Prisma.QuotationWhereInput = {
-    ...ownershipWhereFilter(user),
+    ...quoteScopeWhere(user),
     isLatestVersion: true,
   };
 
@@ -1601,7 +1651,7 @@ export async function listQuotations(
 
   const rows = await prisma.quotation.findMany({
     where,
-    take: params?.limit ?? 100,
+    take: params?.limit,
     orderBy: [{ quoteDate: "desc" }, { createdAt: "desc" }],
     select: {
       id: true,
@@ -1654,8 +1704,8 @@ export async function listQuotations(
 }
 
 export async function getQuotationDetail(user: SessionUser, id: string) {
-  const quote = await prisma.quotation.findUnique({
-    where: { id },
+  const quote = await prisma.quotation.findFirst({
+    where: { AND: [{ id }, quoteScopeWhere(user)] },
     include: {
       assignedTo: { select: { id: true, name: true } },
       lead: { select: { id: true, leadNumber: true, name: true, phone: true } },
@@ -1754,10 +1804,11 @@ export async function createQuotation(
   input: z.infer<typeof createQuotationSchema>,
   request?: Request
 ) {
+  await checkLinks(user, input);
   const variantIds = Array.from(new Set(input.items.map((i) => i.productVariantId)));
   const [variants, profile] = await Promise.all([
     prisma.productVariant.findMany({
-      where: { id: { in: variantIds } },
+      where: { id: { in: variantIds }, isActive: true, product: { isActive: true } },
       include: { product: { select: { name: true, hsnCode: true, gstRate: true } } },
     }),
     getOrCreateCompanyProfile(),
@@ -1789,8 +1840,18 @@ export async function createQuotation(
     }),
   });
 
+  if (user.roleCode === "SALES_HEAD") {
+    const maxPct = Number((profile as { salesMaxDiscountPercent?: unknown }).salesMaxDiscountPercent ?? 15);
+    const highestPct = Math.max(0, ...calc.lines.map((l) => l.discountPercent));
+    if (highestPct > maxPct) {
+      throw new Error(
+        `DISCOUNT_LIMIT_EXCEEDED: Line discount ${highestPct}% exceeds the Sales Head limit of ${maxPct}%. Ask an Admin to issue higher discounts.`
+      );
+    }
+  }
+
   const actorId = resolveDbUserId(user.id);
-  const assignedToId = isRecordScopedToUser(user.role)
+  const assignedToId = isRecordScopedToUser(user)
     ? actorId
     : resolveDbUserId(input.assignedToId) ?? actorId;
 
@@ -1881,8 +1942,8 @@ export async function createQuotation(
     });
 
     if (input.status === QuotationStatus.SENT && input.leadId) {
-      const lead = await tx.lead.findUnique({
-        where: { id: input.leadId },
+      const lead = await tx.lead.findFirst({
+        where: { id: input.leadId, deletedAt: null, ...ownershipWhereFilter(user) },
         select: { id: true, stage: true },
       });
       if (
@@ -1950,7 +2011,7 @@ export async function updateQuotationStatus(
   status: QuotationStatus,
   request?: Request
 ) {
-  const existing = await prisma.quotation.findUnique({ where: { id } });
+  const existing = await prisma.quotation.findFirst({ where: { AND: [{ id, isLatestVersion: true }, quoteScopeWhere(user)] } });
   if (!existing) return { error: "Quotation not found", status: 404 as const };
   if (!canAccessAssignedRecord(user, existing.assignedToId, existing.createdById)) {
     return { error: "Forbidden", status: 403 as const };
@@ -1966,8 +2027,8 @@ export async function updateQuotationStatus(
     });
 
     if (status === QuotationStatus.SENT && existing.leadId) {
-      const lead = await tx.lead.findUnique({
-        where: { id: existing.leadId },
+      const lead = await tx.lead.findFirst({
+        where: { id: existing.leadId, deletedAt: null, ...ownershipWhereFilter(user) },
         select: { id: true, stage: true },
       });
       if (
@@ -2015,11 +2076,11 @@ export async function updateQuotationStatus(
 export async function getCrmWorkspaceBootstrap(user: SessionUser) {
   const [summary, masters, leads, customers, followUps, quotations] = await Promise.all([
     getCrmSummary(user),
-    getCrmMasters(),
-    listLeads(user, { limit: 100 }),
-    listCustomers(user, { limit: 100 }),
-    listFollowUps(user, { filter: "ALL", limit: 100 }),
-    listQuotations(user, { limit: 100 }),
+    getCrmMasters(user),
+    listLeads(user),
+    listCustomers(user),
+    listFollowUps(user, { filter: "ALL" }),
+    hasPermission(user, "quotations:read") ? listQuotations(user) : [],
   ]);
 
   return {

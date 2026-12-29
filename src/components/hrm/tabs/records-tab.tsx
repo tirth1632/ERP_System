@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import {
+  Bell,
   Briefcase,
   Download,
   Eye,
   EyeOff,
+  FilePlus2,
   FileText,
   History,
   Landmark,
@@ -17,8 +19,10 @@ import {
   Trash2,
   Upload,
   User,
+  X,
 } from "lucide-react";
 import {
+  DocRequestStatus,
   DocumentCategory,
   EmployeeGroup,
   EmployeeStatus,
@@ -73,6 +77,8 @@ export interface EmployeeProfileData {
   bankMasked: boolean;
   bankIfsc: string | null;
   bankBranch: string | null;
+  orgBranchId?: string | null;
+  trackingEnabled?: boolean;
   departmentId: string | null;
   department: { id: string; name: string; code: string } | null;
   designation: string;
@@ -99,6 +105,20 @@ export interface EmployeeProfileData {
     fileUrl: string;
     fileName: string;
     mimeType: string | null;
+    createdAt: string;
+  }>;
+  documentRequests: Array<{
+    id: string;
+    category: DocumentCategory;
+    title: string;
+    note: string | null;
+    dueDate: string | null;
+    status: DocRequestStatus;
+    reviewReason?: string | null;
+    expiresOn?: string | null;
+    requestedByName: string | null;
+    fulfilledDocId: string | null;
+    fulfilledAt: string | null;
     createdAt: string;
   }>;
   history: Array<{
@@ -162,6 +182,8 @@ export function RecordsTab({
   });
 
   const [jobForm, setJobForm] = useState({
+    orgBranchId: employee.orgBranchId ?? "",
+    trackingEnabled: !!employee.trackingEnabled,
     departmentId: employee.departmentId ?? "",
     designation: employee.designation,
     grade: employee.grade ?? "",
@@ -187,11 +209,21 @@ export function RecordsTab({
     esicNumber: employee.esicNumber ?? "",
   });
 
-  // Document upload
+  // Document upload & requests
   const [docCategory, setDocCategory] = useState<DocumentCategory>("AADHAAR");
   const [docTitle, setDocTitle] = useState("");
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [fulfillingRequestId, setFulfillingRequestId] = useState<string | null>(null);
+  const docFileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [askDocOpen, setAskDocOpen] = useState(false);
+  const [askDocSaving, setAskDocSaving] = useState(false);
+  const [askDocForm, setAskDocForm] = useState({
+    category: "AADHAAR" as DocumentCategory,
+    title: DOC_CATEGORIES.AADHAAR,
+    note: "",
+    dueDate: "",
+  });
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mime: string | null } | null>(
     null
   );
@@ -242,8 +274,12 @@ export function RecordsTab({
 
   async function handleDocUpload(e: React.FormEvent) {
     e.preventDefault();
-    if (!docFile || !docTitle.trim()) {
-      toast.error("Provide document title and select a file.");
+    if (!docTitle.trim()) {
+      toast.error("Please enter a document title.");
+      return;
+    }
+    if (!docFile) {
+      toast.error("Please select a file to upload (PDF, PNG, JPG, WEBP, DOC, or DOCX).");
       return;
     }
     setUploadingDoc(true);
@@ -251,6 +287,9 @@ export function RecordsTab({
       const fd = new FormData();
       fd.append("category", docCategory);
       fd.append("title", docTitle.trim());
+      if (fulfillingRequestId) {
+        fd.append("requestId", fulfillingRequestId);
+      }
       fd.append("file", docFile);
       const res = await fetch(`/api/hrm/employees/${employee.id}/documents`, {
         method: "POST",
@@ -264,10 +303,74 @@ export function RecordsTab({
       toast.success("Document uploaded");
       setDocTitle("");
       setDocFile(null);
+      setFulfillingRequestId(null);
+      if (docFileInputRef.current) docFileInputRef.current.value = "";
       await onReload();
     } finally {
       setUploadingDoc(false);
     }
+  }
+
+  async function handleAskDocument(e: React.FormEvent) {
+    e.preventDefault();
+    if (!askDocForm.title.trim()) {
+      toast.error("Please enter the document title.");
+      return;
+    }
+    setAskDocSaving(true);
+    try {
+      const res = await fetch(`/api/hrm/employees/${employee.id}/document-requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category: askDocForm.category,
+          title: askDocForm.title.trim(),
+          note: askDocForm.note.trim() || null,
+          dueDate: askDocForm.dueDate || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Could not create document request");
+        return;
+      }
+      toast.success(`Document requested from ${employee.firstName}`);
+      setAskDocOpen(false);
+      setAskDocForm({
+        category: "AADHAAR",
+        title: DOC_CATEGORIES.AADHAAR,
+        note: "",
+        dueDate: "",
+      });
+      await onReload();
+    } finally {
+      setAskDocSaving(false);
+    }
+  }
+
+  async function handleDocRequestAction(requestId: string, action: "REMIND" | "CANCEL" | "VERIFY" | "REJECT") {
+    const reason = action === "REJECT" ? window.prompt("What needs correcting?")?.trim() : undefined;
+    if (action === "REJECT" && !reason) return;
+    const expiry = action === "VERIFY" ? window.prompt("Expiry date (YYYY-MM-DD), or leave blank for no expiry") : undefined;
+    if (expiry === null) return;
+    const res = await fetch(`/api/hrm/employees/${employee.id}/document-requests`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId, action, reason, expiry: expiry || undefined }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast.error(data.error || "Action failed");
+      return;
+    }
+    toast.success(
+      action === "VERIFY" ? "Verified" : action === "REJECT" ? "Returned for resubmission" : action === "CANCEL"
+        ? "Document request cancelled"
+        : data.notified
+        ? `Reminder sent to ${employee.firstName}`
+        : "Employee has no portal login yet to receive notifications"
+    );
+    await onReload();
   }
 
   async function handleDeleteDoc(docId: string) {
@@ -500,6 +603,16 @@ export function RecordsTab({
                       </option>
                     ))}
                   </Select>
+                  <Label>Organizational branch</Label>
+                  <Select value={jobForm.orgBranchId} onChange={e => setJobForm({ ...jobForm, orgBranchId: e.target.value })}>
+                    <option value="">Unassigned</option>
+                    {masters.branches?.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                  </Select>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={jobForm.trackingEnabled}
+                      onChange={e => setJobForm({ ...jobForm, trackingEnabled: e.target.checked })} />
+                    Enable tracking during checked-in hours with consent
+                  </label>
                 </div>
                 <div className="space-y-1">
                   <Label>Designation</Label>
@@ -839,21 +952,202 @@ export function RecordsTab({
       {/* Documents & Employment History */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <FileText className="h-4 w-4 text-amber-600" />
-              <CardTitle className="text-base">Employee Documents</CardTitle>
+          <CardHeader className="flex flex-row items-start justify-between gap-2 space-y-0">
+            <div>
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-amber-600" />
+                <CardTitle className="text-base">Employee Documents</CardTitle>
+              </div>
+              <CardDescription className="text-xs mt-1">
+                Aadhaar, PAN, certificates, offer &amp; experience letters (max 5 MB).
+              </CardDescription>
             </div>
-            <CardDescription className="text-xs">
-              Aadhaar, PAN, certificates, offer &amp; experience letters (max 5 MB).
-            </CardDescription>
+            {permissions.canEdit && (
+              <Dialog open={askDocOpen} onOpenChange={setAskDocOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline" className="shrink-0">
+                    <FilePlus2 className="mr-1.5 h-3.5 w-3.5 text-amber-600" />
+                    Ask for Document
+                  </Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Ask for Document — {employee.fullName}</DialogTitle>
+                    <DialogDescription>
+                      Requests a specific document from the employee and sends an in-app notification with an upload shortcut.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form onSubmit={handleAskDocument} className="space-y-3 text-xs">
+                    <div className="space-y-1">
+                      <Label>Document Type</Label>
+                      <Select
+                        value={askDocForm.category}
+                        onChange={(e) => {
+                          const nextCat = e.target.value as DocumentCategory;
+                          const prevDefault = DOC_CATEGORIES[askDocForm.category];
+                          setAskDocForm((f) => ({
+                            ...f,
+                            category: nextCat,
+                            title: !f.title.trim() || f.title === prevDefault ? DOC_CATEGORIES[nextCat] : f.title,
+                          }));
+                        }}
+                      >
+                        {Object.entries(DOC_CATEGORIES).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Document Title *</Label>
+                      <Input
+                        required
+                        placeholder="e.g. Aadhaar Card (Front & Back)"
+                        value={askDocForm.title}
+                        onChange={(e) => setAskDocForm({ ...askDocForm, title: e.target.value })}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Note / Instructions (Optional)</Label>
+                      <Textarea
+                        rows={2}
+                        placeholder="e.g. Please upload a clear PDF or photo scan"
+                        value={askDocForm.note}
+                        onChange={(e) => setAskDocForm({ ...askDocForm, note: e.target.value })}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Due Date (Optional)</Label>
+                      <Input
+                        type="date"
+                        value={askDocForm.dueDate}
+                        onChange={(e) => setAskDocForm({ ...askDocForm, dueDate: e.target.value })}
+                      />
+                    </div>
+                    <DialogFooter>
+                      <Button type="button" variant="outline" onClick={() => setAskDocOpen(false)}>
+                        Cancel
+                      </Button>
+                      <Button type="submit" variant="accent" disabled={askDocSaving}>
+                        {askDocSaving && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                        Send Request
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                </DialogContent>
+              </Dialog>
+            )}
           </CardHeader>
           <CardContent className="space-y-4">
+            {(employee.documentRequests ?? []).length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                <p className="text-xs font-semibold text-amber-950">
+                  Required documents · {employee.documentRequests.filter(r=>r.status==="VERIFIED").length}/{employee.documentRequests.length} verified
+                </p>
+                <div className="space-y-2">
+                  {employee.documentRequests.map((req) => (
+                    <div
+                      key={req.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200/80 bg-white px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-slate-900">{req.title}</span>
+                          <Badge
+                            variant={req.status === "VERIFIED" ? "success" : "warning"}
+                            className="text-[10px]"
+                          >
+                            {req.status}
+                          </Badge>
+                          <span className="text-[11px] text-slate-500">
+                            {DOC_CATEGORIES[req.category]}
+                          </span>
+                          {req.dueDate && (
+                            <span className="text-[11px] text-slate-500">
+                              &bull; Due {formatDateIN(req.dueDate)}
+                            </span>
+                          )}
+                        </div>
+                        {req.reviewReason && <p className="text-rose-700">{req.reviewReason}</p>}
+                        {req.expiresOn && <p>Expires {formatDateIN(req.expiresOn)}</p>}
+                        {req.fulfilledDocId && employee.documents.filter(d=>d.id===req.fulfilledDocId).map(d=>
+                          <a key={d.id} href={d.fileUrl} target="_blank" rel="noreferrer" className="underline">{d.fileName}</a>)}
+                        {req.note && (
+                          <p className="text-[11px] text-slate-600 mt-0.5">{req.note}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {req.status === "SUBMITTED" && permissions.canEdit && <>
+                          <Button size="sm" onClick={()=>handleDocRequestAction(req.id,"VERIFY")}>Verify</Button>
+                          <Button size="sm" variant="outline" onClick={()=>handleDocRequestAction(req.id,"REJECT")}>Return</Button>
+                        </>}
+                        {["PENDING","REJECTED"].includes(req.status) && permissions.canEditPersonal && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() => {
+                              setDocCategory(req.category);
+                              setDocTitle(req.title);
+                              setFulfillingRequestId(req.id);
+                              docFileInputRef.current?.focus();
+                              docFileInputRef.current?.click();
+                            }}
+                          >
+                            <Upload className="mr-1 h-3 w-3" />
+                            Upload Now
+                          </Button>
+                        )}
+                        {["PENDING","REJECTED"].includes(req.status) && permissions.canEdit && (
+                          <>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              title="Send Reminder Notification"
+                              onClick={() => void handleDocRequestAction(req.id, "REMIND")}
+                            >
+                              <Bell className="h-3.5 w-3.5 text-amber-700" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              title="Cancel Request"
+                              onClick={() => void handleDocRequestAction(req.id, "CANCEL")}
+                            >
+                              <X className="h-3.5 w-3.5 text-slate-500" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {permissions.canEditPersonal && (
               <form
                 onSubmit={handleDocUpload}
                 className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5"
               >
+                {fulfillingRequestId && (
+                  <div className="flex items-center justify-between rounded bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] text-amber-900">
+                    <span>Uploading for requested document: <strong>{docTitle}</strong></span>
+                    <button
+                      type="button"
+                      className="text-amber-700 underline ml-2"
+                      onClick={() => setFulfillingRequestId(null)}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <Select
                     value={docCategory}
@@ -873,9 +1167,17 @@ export function RecordsTab({
                 </div>
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <Input
+                    ref={docFileInputRef}
                     type="file"
                     accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
-                    onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0] ?? null;
+                      setDocFile(picked);
+                      if (picked && !docTitle.trim()) {
+                        const base = picked.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ");
+                        setDocTitle(base);
+                      }
+                    }}
                     className="text-xs"
                   />
                   <Button type="submit" size="sm" variant="accent" disabled={uploadingDoc}>
@@ -887,6 +1189,11 @@ export function RecordsTab({
                     Upload
                   </Button>
                 </div>
+                {docFile && (
+                  <p className="text-[11px] text-emerald-700 font-medium">
+                    Ready to upload: {docFile.name} ({Math.max(1, Math.round(docFile.size / 1024))} KB)
+                  </p>
+                )}
               </form>
             )}
 
@@ -1046,24 +1353,38 @@ export function RecordsTab({
               <p className="text-sm text-slate-500 py-4 text-center">No history events yet.</p>
             ) : (
               <ol className="relative border-l border-slate-200 ml-2.5 space-y-4">
-                {employee.history.map((ev) => (
-                  <li key={ev.id} className="ml-4">
-                    <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border border-white bg-amber-600" />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline">{ev.eventType.replace("_", " ")}</Badge>
-                      <span className="text-xs text-slate-500">
-                        {formatDateIN(ev.effectiveDate)}
-                      </span>
-                    </div>
-                    {(ev.fromValue || ev.toValue) && (
-                      <p className="text-sm font-medium text-slate-800 mt-1">
-                        {ev.fromValue ? `${ev.fromValue} → ` : ""}
-                        {ev.toValue}
-                      </p>
-                    )}
-                    {ev.remarks && <p className="text-xs text-slate-600 mt-0.5">{ev.remarks}</p>}
-                  </li>
-                ))}
+                {employee.history.map((ev) => {
+                  const isProfileEdit = ev.remarks?.startsWith("[Profile Edit]") ?? false;
+                  const isDocumentEvent = ev.remarks?.startsWith("[Document]") ?? false;
+                  const badgeLabel = isProfileEdit
+                    ? "PROFILE EDIT"
+                    : isDocumentEvent
+                    ? "DOCUMENT"
+                    : ev.eventType.replace(/_/g, " ");
+                  const displayRemarks = ev.remarks
+                    ? ev.remarks.replace(/^\[(Profile Edit|Document)\]\s*/, "")
+                    : null;
+                  return (
+                    <li key={ev.id} className="ml-4">
+                      <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border border-white bg-amber-600" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline">{badgeLabel}</Badge>
+                        <span className="text-xs text-slate-500">
+                          {formatDateIN(ev.effectiveDate)}
+                        </span>
+                      </div>
+                      {(ev.fromValue || ev.toValue) && (
+                        <p className="text-sm font-medium text-slate-800 mt-1">
+                          {ev.fromValue ? `${ev.fromValue} → ` : ""}
+                          {ev.toValue}
+                        </p>
+                      )}
+                      {displayRemarks && (
+                        <p className="text-xs text-slate-600 mt-0.5">{displayRemarks}</p>
+                      )}
+                    </li>
+                  );
+                })}
               </ol>
             )}
           </CardContent>

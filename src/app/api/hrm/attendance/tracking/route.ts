@@ -1,14 +1,15 @@
-import { Role } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { isAdminRole } from "@/lib/rbac";
 import { requireHrmActor } from "@/modules/hrm/rbac";
-import { reverseGeocodeCached } from "@/modules/hrm/services/geocode.service";
+
 import { getIstDateOnlyUtc } from "@/modules/hrm/services/shift-attendance.service";
 
 export const dynamic = "force-dynamic";
 
 const trackSchema = z.object({
+  sessionId: z.string().min(1).optional(),
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
   accuracyMeters: z.number().min(0).max(50000).optional().nullable(),
@@ -21,13 +22,54 @@ const trackSchema = z.object({
   signalBars: z.number().int().min(0).max(4).optional().nullable(),
 });
 
+async function activeSession(employeeId: string | null, userId: string) {
+  if (!employeeId) return null;
+  const now = new Date();
+  const record = await prisma.attendanceRecord.findFirst({
+    where: {
+      employeeId, checkInAt: { lte: now, gte: new Date(+now - 24 * 3600000) }, checkOutAt: null,
+      employee: { userId, deletedAt: null, status: { not: "EXITED" }, trackingEnabled: true, dpdpConsentGiven: true },
+    },
+    select: { id: true, checkInAt: true, date: true, shift: { select: { startTime: true, endTime: true } } },
+    orderBy: { checkInAt: "desc" },
+  });
+  if (!record?.checkInAt) return null;
+  const minutes = (time: string) => {
+    const [h, m] = time.split(":").map(Number);
+    return h * 60 + m;
+  };
+  const shift = record.shift;
+  // The attendance date is stored as UTC midnight for the IST work day.
+  let end = +record.checkInAt + 8 * 3600000;
+  if (shift) {
+    const start = minutes(shift.startTime);
+    const finish = minutes(shift.endTime);
+    const midnight = +record.date - 330 * 60000;
+    if (!Number.isFinite(start + finish) || +now < midnight + start * 60000) return null;
+    end = midnight + (finish + (finish <= start ? 1440 : 0)) * 60000;
+  }
+  if (+now >= end) {
+    const plan = await prisma.overtimePlan.findFirst({
+      where: { employeeId, date: record.date, status: "APPROVED" },
+      select: { minutes: true },
+    });
+    if (!plan || +now >= end + plan.minutes * 60000) return null;
+  }
+  return record;
+}
+
 export async function GET(request: Request) {
   const { actor, error } = await requireHrmActor();
   if (error) return error;
 
-  if (actor.user.role !== Role.SUPER_ADMIN) {
+  if (new URL(request.url).searchParams.has("session")) {
+    const session = !actor.user.isViewAsPreview && await activeSession(actor.employeeId, actor.user.id);
+    return NextResponse.json({ active: !!session, started: session ? session.checkInAt : null,
+      sessionId: session ? session.id : undefined }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (!isAdminRole(actor.user)) {
     return NextResponse.json(
-      { error: "Forbidden: Live location tracking is restricted to Super Admin only." },
+      { error: "Forbidden: Live location tracking is restricted to Admin only." },
       { status: 403 }
     );
   }
@@ -37,6 +79,7 @@ export async function GET(request: Request) {
   const employeeIdFilter = searchParams.get("employeeId") || undefined;
   const departmentIdFilter = searchParams.get("departmentId") || undefined;
 
+  if (dateParam && !z.string().date().safeParse(dateParam).success) return NextResponse.json({ error: "Invalid date" }, { status: 400 });
   const targetDayUtc = dateParam
     ? new Date(`${dateParam}T00:00:00.000Z`)
     : getIstDateOnlyUtc(new Date());
@@ -61,18 +104,22 @@ export async function GET(request: Request) {
       phone: true,
       department: { select: { id: true, name: true } },
       workLocation: { select: { id: true, name: true } },
+      trackingEnabled: true,
+      dpdpConsentGiven: true,
+      attendanceRecords: { where: { date: targetDayUtc }, select: { checkInAt: true, checkOutAt: true, workMinutes: true } },
       locationTracks: {
         where: {
           capturedAt: { gte: dayStart, lte: dayEnd },
         },
         orderBy: { capturedAt: "desc" },
-        take: 120,
+        take: 5760,
       },
     },
     orderBy: { empCode: "asc" },
   });
 
   const nowMs = Date.now();
+  const isToday = getIstDateOnlyUtc(new Date(nowMs)).getTime() === targetDayUtc.getTime();
   let liveNowCount = 0;
   let trackedTodayCount = 0;
   let loginCapturesToday = 0;
@@ -90,9 +137,10 @@ export async function GET(request: Request) {
       if (loginPing) loginCapturesToday += 1;
 
       let liveStatus: "LIVE" | "RECENT" | "IDLE" | "OFFLINE" = "OFFLINE";
-      if (latest) {
+      const day = emp.attendanceRecords[0];
+      if (isToday && latest && day?.checkInAt && !day.checkOutAt && emp.trackingEnabled && emp.dpdpConsentGiven && latest.capturedAt >= day.checkInAt) {
         const ageMins = (nowMs - latest.capturedAt.getTime()) / 60_000;
-        if (ageMins <= 15) {
+        if (ageMins >= 0 && ageMins <= 3) {
           liveStatus = "LIVE";
           liveNowCount += 1;
         } else if (ageMins <= 90) {
@@ -103,6 +151,11 @@ export async function GET(request: Request) {
       }
 
       return {
+        checkInAt: day?.checkInAt,
+        checkOutAt: day?.checkOutAt,
+        minutes: day?.checkOutAt ? day.workMinutes :
+          isToday && day?.checkInAt && +day.checkInAt <= nowMs
+            ? Math.floor((nowMs - +day.checkInAt) / 60000) : null,
         employeeId: emp.id,
         userId: emp.userId,
         empCode: emp.empCode,
@@ -200,25 +253,15 @@ export async function POST(request: Request) {
     );
   }
 
-  let dbUser = await prisma.user.findUnique({
-    where: { id: actor.user.id },
-    select: { id: true },
-  });
-  if (!dbUser && actor.user.email) {
-    dbUser = await prisma.user.findUnique({
-      where: { email: actor.user.email },
-      select: { id: true },
-    });
+  const session = !actor.user.isViewAsPreview && await activeSession(actor.employeeId, actor.user.id);
+  if (!session || (parsed.data.sessionId && parsed.data.sessionId !== session.id)) {
+    return NextResponse.json({ error: "No active tracking session" }, { status: 403 });
   }
-  if (!dbUser) {
-    return NextResponse.json({ ok: true, skipped: "unlinked_session" });
-  }
-
   // Throttle duplicate HEARTBEAT pings within 15 seconds (allows live battery/signal updates)
   if (parsed.data.eventType === "HEARTBEAT") {
     const recent = await prisma.employeeLocationTrack.findFirst({
       where: {
-        userId: dbUser.id,
+        userId: actor.user.id,
         capturedAt: { gte: new Date(Date.now() - 15_000) },
       },
       select: { id: true },
@@ -228,24 +271,14 @@ export async function POST(request: Request) {
     }
   }
 
-  let address: string | null = null;
-  try {
-    address = await reverseGeocodeCached(
-      parsed.data.latitude,
-      parsed.data.longitude
-    );
-  } catch {
-    address = null;
-  }
-
   const track = await prisma.employeeLocationTrack.create({
     data: {
-      userId: dbUser.id,
+      userId: actor.user.id,
       employeeId: actor.employeeId,
       latitude: parsed.data.latitude,
       longitude: parsed.data.longitude,
       accuracyMeters: parsed.data.accuracyMeters ?? null,
-      address,
+      address: null,
       eventType: parsed.data.eventType,
       deviceInfo: parsed.data.deviceInfo ?? null,
       deviceType: parsed.data.deviceType ?? null,

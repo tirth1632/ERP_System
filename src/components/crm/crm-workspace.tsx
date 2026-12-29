@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Briefcase,
   Building2,
@@ -8,6 +8,7 @@ import {
   FileText,
   IndianRupee,
 } from "lucide-react";
+import { toast } from "sonner";
 import { formatINR } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -56,38 +57,74 @@ export function CrmWorkspace({
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
     const t = sp.get("tab");
-    if (t && ["leads", "customers", "followups", "quotations"].includes(t)) {
+    if (t && (t !== "quotations" || permissions.canReadQuotes) && ["leads", "customers", "followups", "quotations"].includes(t)) {
       setActiveTab(t);
     }
-  }, []);
+  }, [permissions.canReadQuotes]);
 
+  const refreshId = useRef(0);
+  const leadRevision = leads.length + "-" + leads.reduce((latest, lead) =>
+    Math.max(latest, Date.parse(lead.updatedAt)), 0);
+  useEffect(() => {
+    if (activeTab !== "leads") return;
+    let stopped = false;
+    let loading = false;
+    async function checkLeads() {
+      if (document.hidden || loading) return;
+      loading = true;
+      const version = refreshId.current;
+      try {
+        const res = await fetch("/api/crm/leads?revision=" + leadRevision, { cache: "no-store" });
+        if (res.status === 204 || !res.ok) return;
+        const data = await res.json();
+        if (stopped || version !== refreshId.current) return;
+        const summaryRes = await fetch("/api/crm/summary", { cache: "no-store" });
+        const next = summaryRes.ok ? await summaryRes.json() : null;
+        if (!stopped && version === refreshId.current) {
+          setLeads(data.leads);
+          if (next?.summary) setSummary(next.summary);
+        }
+      } catch { /* Retain the last snapshot during a connection interruption. */ }
+      finally { loading = false; }
+    }
+    const timer = setInterval(checkLeads, 15000);
+    document.addEventListener("visibilitychange", checkLeads);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", checkLeads);
+    };
+  }, [activeTab, leadRevision]);
   const syncAll = useCallback(async () => {
+    const id = ++refreshId.current;
     try {
       const [sumRes, leadRes, custRes, fuRes, quoteRes] = await Promise.all([
         fetch("/api/crm/summary", { cache: "no-store" }),
         fetch("/api/crm/leads", { cache: "no-store" }),
         fetch("/api/crm/customers", { cache: "no-store" }),
         fetch("/api/crm/follow-ups?filter=ALL", { cache: "no-store" }),
-        fetch("/api/crm/quotations", { cache: "no-store" }),
+        permissions.canReadQuotes ? fetch("/api/crm/quotations", { cache: "no-store" }) : null,
       ]);
 
+      if ([sumRes, leadRes, custRes, fuRes, quoteRes].some(res => res && !res.ok)) throw new Error();
       const [sumData, leadData, custData, fuData, quoteData] = await Promise.all([
         sumRes.ok ? sumRes.json() : null,
         leadRes.ok ? leadRes.json() : null,
         custRes.ok ? custRes.json() : null,
         fuRes.ok ? fuRes.json() : null,
-        quoteRes.ok ? quoteRes.json() : null,
+        quoteRes?.ok ? quoteRes.json() : null,
       ]);
 
+      if (id !== refreshId.current) return;
       if (sumData?.summary) setSummary(sumData.summary);
       if (leadData?.leads) setLeads(leadData.leads);
       if (custData?.customers) setCustomers(custData.customers);
       if (fuData?.followUps) setFollowUps(fuData.followUps);
       if (quoteData?.quotations) setQuotations(quoteData.quotations);
     } catch {
-      // Ignore transient network errors
+      if (id === refreshId.current) toast.error("CRM refresh failed. Reload to see current records.");
     }
-  }, []);
+  }, [permissions.canReadQuotes]);
 
   function handleCreateQuoteFromTarget(target: QuotePrefillTarget) {
     setActiveTab("quotations");
@@ -150,19 +187,19 @@ export function CrmWorkspace({
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Customer Relationship Management
+          Sales & customers
         </h1>
         <p className="text-sm text-slate-500">
-          Joyous Industries leads, customers, follow-ups &amp; GST quotations
+          Joyous Industries leads, customers, follow-ups{permissions.canReadQuotes && " & GST quotations"}
         </p>
       </div>
 
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-        {kpis.map((kpi) => {
+      <div className={`joy-metrics joy-kpi grid grid-cols-2 gap-3.5 ${permissions.canReadQuotes ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
+        {kpis.slice(0, permissions.canReadQuotes ? 5 : 4).map((kpi,index) => {
           const Icon = kpi.icon;
           return (
-            <Card key={kpi.label} className="border-slate-200">
+            <Card data-tone={["sky","mint","lilac","honey","sky"][index]} key={kpi.label} className="border-slate-200">
               <CardContent className="p-4 flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-slate-500">{kpi.label}</p>
@@ -179,12 +216,12 @@ export function CrmWorkspace({
       </div>
 
       {/* Workspace Tabs */}
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="w-full justify-start">
+      <Tabs value={activeTab} onValueChange={(tab) => { setQuotePrefill(null); setActiveTab(tab); }}>
+        <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="leads">Leads ({leads.length})</TabsTrigger>
           <TabsTrigger value="customers">Customers ({customers.length})</TabsTrigger>
           <TabsTrigger value="followups">Follow-ups ({followUps.length})</TabsTrigger>
-          <TabsTrigger value="quotations">Quotations ({quotations.length})</TabsTrigger>
+          {permissions.canReadQuotes && <TabsTrigger value="quotations">Quotations ({quotations.length})</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="leads">
@@ -221,7 +258,7 @@ export function CrmWorkspace({
           />
         </TabsContent>
 
-        <TabsContent value="quotations">
+        {permissions.canReadQuotes && <TabsContent value="quotations">
           <QuotationsTab
             quotations={quotations}
             leads={leads}
@@ -232,7 +269,7 @@ export function CrmWorkspace({
             onQuotationsChange={setQuotations}
             onSyncAll={syncAll}
           />
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
     </div>
   );

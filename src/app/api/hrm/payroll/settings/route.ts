@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
+import { isAdminRole } from "@/lib/rbac";
 import { isHrAdmin, requireHrmActor } from "@/modules/hrm/rbac";
 import { updateStandardPayrollRules } from "@/modules/hrm/services/payroll.service";
 
@@ -82,9 +83,9 @@ export async function PATCH(request: Request) {
   }
 
   if (parsed.data.action === "STANDARD_RULES") {
-    if (actor.user.role !== "SUPER_ADMIN") {
+    if (!isAdminRole(actor.user)) {
       return NextResponse.json(
-        { error: "Only Super Admin can edit Standard Rules." },
+        { error: "Only Admin can edit Standard Rules." },
         { status: 403 }
       );
     }

@@ -1,12 +1,13 @@
 import { ApprovalStatus, EmployeeStatus, HrmRole, PayrollRunStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
+import { isAdminRole } from "@/lib/rbac";
 import { getFinancialYearForDate } from "@/modules/hrm/leave/rules";
 import {
   canViewUnmaskedBank,
   employeeScopeWhere,
   HrmActor,
-  isAccountantOrHr,
+  canProcessPayments, isAccountantOrHr,
   isHrAdmin,
   maskBankAccount,
 } from "@/modules/hrm/rbac";
@@ -93,7 +94,7 @@ export async function getPayrollWorkspace(
 
   const isHr = isHrAdmin(actor);
   const isAcctOrHr = isAccountantOrHr(actor);
-  const isSuperAdmin = actor.user.role === "SUPER_ADMIN";
+  const isSuperAdmin = isAdminRole(actor.user);
   const isManagerOnly = actor.hrmRole === HrmRole.MANAGER && !isAcctOrHr;
 
   // Always load employee's own payslips & tax declaration if linked
@@ -548,7 +549,7 @@ export async function getPayrollWorkspace(
       isManagerHeadcountOnly: false,
       canUnlock: isSuperAdmin,
       canEditStructures: isHr,
-      canMarkPaid: isAcctOrHr,
+      canMarkPaid: canProcessPayments(actor),
     },
     companyName: company?.companyName ?? "Joyous Industries",
     settings: {
@@ -1358,6 +1359,146 @@ export async function exportSinglePayslipPdf(
   };
 }
 
+export async function exportSalaryStructurePdf(
+  actor: HrmActor,
+  employeeId: string,
+  request?: Request
+) {
+  assertExportRateLimit(actor.user.id, "SALARY_STRUCTURE_PDF", 40);
+
+  const isOwn = actor.employeeId === employeeId;
+  const canAll = isAccountantOrHr(actor);
+  if (!isOwn && !canAll) throw new Error("FORBIDDEN");
+
+  const employee = await prisma.employee.findFirst({
+    where: { id: employeeId, deletedAt: null },
+    include: {
+      department: { select: { name: true } },
+      salaryStructures: {
+        orderBy: [{ isCurrent: "desc" }, { effectiveFrom: "desc" }],
+        take: 1,
+      },
+    },
+  });
+  if (!employee) throw new Error("Employee not found.");
+  const s = employee.salaryStructures[0];
+  if (!s) throw new Error("No salary structure configured for this employee.");
+
+  const [company, settings] = await Promise.all([
+    prisma.companyProfile.findUnique({ where: { id: "default" } }),
+    getOrCreatePayrollSettings(),
+  ]);
+
+  const basic = Number(s.basic);
+  const hra = Number(s.hra);
+  const conveyance = Number(s.conveyanceAllowance);
+  const medical = Number(s.medicalAllowance);
+  const special = Number(s.specialAllowance);
+  const otherAllowances = Number(s.otherAllowances);
+  const grossMonthly = Number(s.grossMonthly);
+  const ctcMonthly = Number(s.ctcMonthly);
+  const tdsMonthly = Number(s.tdsMonthly);
+  const otherDeductions = Number(s.otherDeductions);
+
+  const employerDiff = Math.max(0, roundTwo(ctcMonthly - grossMonthly));
+  const esiEmployer =
+    s.esiApplicable && grossMonthly <= 21000 ? Math.round(grossMonthly * 0.0325) : 0;
+  const pfEmployer = Math.max(0, roundTwo(employerDiff - esiEmployer));
+
+  const pfEmployee = s.pfApplicable ? pfEmployer : 0;
+  const esiEmployee =
+    s.esiApplicable && grossMonthly <= 21000 ? Math.round(grossMonthly * 0.0075) : 0;
+  const ptEmployee = s.ptApplicable ? (grossMonthly > 12000 ? 200 : 0) : 0;
+  const totalDeductions = roundTwo(
+    pfEmployee + esiEmployee + ptEmployee + tdsMonthly + otherDeductions
+  );
+  const estNetPay = roundTwo(grossMonthly - totalDeductions);
+
+  const earnings: Array<{ label: string; amount: number }> = [
+    { label: "Basic Salary", amount: basic },
+    { label: "House Rent Allowance (HRA)", amount: hra },
+  ];
+  if (conveyance > 0) earnings.push({ label: "Conveyance Allowance", amount: conveyance });
+  if (medical > 0) earnings.push({ label: "Medical Allowance", amount: medical });
+  if (special > 0) earnings.push({ label: "Special Allowance", amount: special });
+  if (otherAllowances > 0) earnings.push({ label: "Other Allowances", amount: otherAllowances });
+
+  const deductions: Array<{ label: string; amount: number }> = [];
+  if (pfEmployee > 0) deductions.push({ label: "Provident Fund (EPF 12%)", amount: pfEmployee });
+  if (esiEmployee > 0) deductions.push({ label: "ESIC Contribution (0.75%)", amount: esiEmployee });
+  if (ptEmployee > 0)
+    deductions.push({ label: "Gujarat Professional Tax (PT)", amount: ptEmployee });
+  if (tdsMonthly > 0) deductions.push({ label: "Income Tax TDS", amount: tdsMonthly });
+  if (otherDeductions > 0) deductions.push({ label: "Other Deductions", amount: otherDeductions });
+
+  const employerContributions: Array<{ label: string; amount: number }> = [];
+  if (pfEmployer > 0) employerContributions.push({ label: "Employer PF (12%)", amount: pfEmployer });
+  if (esiEmployer > 0)
+    employerContributions.push({ label: "Employer ESIC (3.25%)", amount: esiEmployer });
+
+  const input: PayslipPdfInput = {
+    company: {
+      companyName: company?.companyName ?? "Joyous Industries",
+      tagline: company?.tagline ?? "Construction Chemicals & Building Material Solutions",
+      address: `${company?.addressLine1 || "Thakkarbapanagar"}, ${company?.city || "Ahmedabad"}, ${company?.state || "Gujarat"}`,
+      gstin: company?.gstin,
+      pan: company?.pan,
+      pfEstCode: settings.pfEstablishmentCode,
+      esiCode: settings.esiCode,
+    },
+    periodLabel: "Salary Structure",
+    runLabel: `Effective ${s.effectiveFrom.toISOString().slice(0, 10)}`,
+    employee: {
+      empCode: employee.empCode,
+      fullName: employee.fullName,
+      designation: employee.designation,
+      departmentName: employee.department?.name ?? "Unassigned",
+      joiningDate: employee.joiningDate.toISOString().slice(0, 10),
+      panNumber: employee.panNumber,
+      uanNumber: employee.uanNumber,
+      esicNumber: employee.esicNumber,
+      bankName: employee.bankName,
+      bankAccountMasked: maskBankAccount(employee.bankAccountNumber),
+      bankIfsc: employee.bankIfsc,
+    },
+    attendance: {
+      workingDays: 26,
+      presentDays: 26,
+      paidLeaveDays: 0,
+      lopDays: 0,
+      overtimeHours: 0,
+    },
+    earnings,
+    deductions,
+    employerContributions,
+    grossEarnings: grossMonthly,
+    totalDeductions,
+    netPay: estNetPay,
+    ytd: {
+      grossEarnings: roundTwo(grossMonthly * 12),
+      totalDeductions: roundTwo(totalDeductions * 12),
+      pfEmployee: roundTwo(pfEmployee * 12),
+      tds: roundTwo(tdsMonthly * 12),
+      netPay: roundTwo(estNetPay * 12),
+    },
+    loanRemainingBalance: 0,
+  };
+
+  await logAudit({
+    actorId: actor.user.id,
+    action: "VIEW_SENSITIVE",
+    entityType: "SalaryStructurePdfDownload",
+    entityId: s.id,
+    after: { empCode: employee.empCode, grossMonthly, ctcMonthly },
+    request,
+  });
+
+  return {
+    filename: `Salary-Structure-${employee.empCode}.pdf`,
+    pdf: buildBrandedPayslipPdf(input),
+  };
+}
+
 export async function exportBulkPayslipsZip(
   actor: HrmActor,
   runId: string,
@@ -1435,7 +1576,7 @@ export async function createOrManageLoanAdvance(
     | { action: "FORECLOSE"; id: string; reason: string },
   request?: Request
 ) {
-  if (!isAccountantOrHr(actor)) throw new Error("FORBIDDEN");
+  if (!canProcessPayments(actor)) throw new Error("FORBIDDEN");
 
   if (input.action === "CREATE") {
     if (!isHrAdmin(actor)) throw new Error("Only HR Admin can create loans/advances.");

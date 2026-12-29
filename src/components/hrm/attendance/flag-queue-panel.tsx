@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { toast } from "sonner";
 import {
   BarChart3,
@@ -160,8 +161,10 @@ export function FlagQueuePanel({
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
 
-  const loadQueueAndReport = useCallback(async () => {
-    setLoading(true);
+  const requestSeq = useRef(0);
+  const loadQueueAndReport = useCallback(async (background = false) => {
+    const seq = ++requestSeq.current;
+    if (!background) setLoading(true);
     try {
       const qParams = new URLSearchParams({
         status: statusFilter,
@@ -176,24 +179,36 @@ export function FlagQueuePanel({
           cache: "no-store",
         }),
       ]);
+      if (seq !== requestSeq.current) return;
+      if (!qRes.ok) throw new Error();
       if (qRes.ok) {
         const d = await qRes.json();
+        if (seq !== requestSeq.current) return;
         setFlags(d.flags ?? []);
         setLowInfoFlags(d.lowInfoFlags ?? []);
         setReasonCodes(d.reasonCodes ?? []);
         setAvailableCodes(d.availableCodes ?? []);
       }
       if (rRes.ok) {
-        setReport(await rRes.json());
+        const result = await rRes.json();
+        if (seq === requestSeq.current) setReport(result);
+      } else {
+        setReport(null);
+        toast.error("Exception report unavailable");
       }
+    } catch {
+      if (seq !== requestSeq.current) return;
+      setFlags([]); setLowInfoFlags([]); setReport(null);
+      toast.error("Unable to load attendance exceptions");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [statusFilter, groupFilter, severityFilter, codeFilter, includeLow, reportDays]);
 
   useEffect(() => {
     void loadQueueAndReport();
   }, [loadQueueAndReport]);
+  useHrmLiveRefresh(() => loadQueueAndReport(true));
 
   function openResolveModal(flag: FlagItem, nextDecision: "APPROVE" | "REJECT") {
     setResolvingFlag(flag);

@@ -1,0 +1,218 @@
+/* Keep printed documents on the original light palette. */
+@media screen {
+  html:not([data-theme=light]) {
+    color-scheme: dark;
+    --color-amber-50:color-mix(in srgb,var(--color-amber-500) 12%,#171d27);
+    --color-amber-100:color-mix(in srgb,var(--color-amber-500) 18%,#171d27);
+    --color-amber-200:color-mix(in srgb,var(--color-amber-500) 38%,#171d27);
+    --color-orange-50:color-mix(in srgb,var(--color-orange-500) 12%,#171d27);
+    --color-orange-100:color-mix(in srgb,var(--color-orange-500) 18%,#171d27);
+    --color-orange-200:color-mix(in srgb,var(--color-orange-500) 38%,#171d27);
+    --color-yellow-50:color-mix(in srgb,var(--color-yellow-500) 12%,#171d27);
+    --color-yellow-100:color-mix(in srgb,var(--color-yellow-500) 18%,#171d27);
+    --color-yellow-200:color-mix(in srgb,var(--color-yellow-500) 38%,#171d27);
+    --color-lime-50:color-mix(in srgb,var(--color-lime-500) 12%,#171d27);
+    --color-lime-100:color-mix(in srgb,var(--color-lime-500) 18%,#171d27);
+    --color-lime-200:color-mix(in srgb,var(--color-lime-500) 38%,#171d27);
+    --color-green-50:color-mix(in srgb,var(--color-green-500) 12%,#171d27);
+    --color-green-100:color-mix(in srgb,var(--color-green-500) 18%,#171d27);
+    --color-green-200:color-mix(in srgb,var(--color-green-500) 38%,#171d27);
+    --color-emerald-50:color-mix(in srgb,var(--color-emerald-500) 12%,#171d27);
+    --color-emerald-100:color-mix(in srgb,var(--color-emerald-500) 18%,#171d27);
+    --color-emerald-200:color-mix(in srgb,var(--color-emerald-500) 38%,#171d27);
+    --color-teal-50:color-mix(in srgb,var(--color-teal-500) 12%,#171d27);
+    --color-teal-100:color-mix(in srgb,var(--color-teal-500) 18%,#171d27);
+    --color-teal-200:color-mix(in srgb,var(--color-teal-500) 38%,#171d27);
+    --color-cyan-50:color-mix(in srgb,var(--color-cyan-500) 12%,#171d27);
+    --color-cyan-100:color-mix(in srgb,var(--color-cyan-500) 18%,#171d27);
+    --color-cyan-200:color-mix(in srgb,var(--color-cyan-500) 38%,#171d27);
+    --color-sky-50:color-mix(in srgb,var(--color-sky-500) 12%,#171d27);
+    --color-sky-100:color-mix(in srgb,var(--color-sky-500) 18%,#171d27);
+    --color-sky-200:color-mix(in srgb,var(--color-sky-500) 38%,#171d27);
+    --color-blue-50:color-mix(in srgb,var(--color-blue-500) 12%,#171d27);
+    --color-blue-100:color-mix(in srgb,var(--color-blue-500) 18%,#171d27);
+    --color-blue-200:color-mix(in srgb,var(--color-blue-500) 38%,#171d27);
+    --color-indigo-50:color-mix(in srgb,var(--color-indigo-500) 12%,#171d27);
+    --color-indigo-100:color-mix(in srgb,var(--color-indigo-500) 18%,#171d27);
+    --color-indigo-200:color-mix(in srgb,var(--color-indigo-500) 38%,#171d27);
+    --color-violet-50:color-mix(in srgb,var(--color-violet-500) 12%,#171d27);
+    --color-violet-100:color-mix(in srgb,var(--color-violet-500) 18%,#171d27);
+    --color-violet-200:color-mix(in srgb,var(--color-violet-500) 38%,#171d27);
+    --color-purple-50:color-mix(in srgb,var(--color-purple-500) 12%,#171d27);
+    --color-purple-100:color-mix(in srgb,var(--color-purple-500) 18%,#171d27);
+    --color-purple-200:color-mix(in srgb,var(--color-purple-500) 38%,#171d27);
+    --color-fuchsia-50:color-mix(in srgb,var(--color-fuchsia-500) 12%,#171d27);
+    --color-fuchsia-100:color-mix(in srgb,var(--color-fuchsia-500) 18%,#171d27);
+    --color-fuchsia-200:color-mix(in srgb,var(--color-fuchsia-500) 38%,#171d27);
+    --color-pink-50:color-mix(in srgb,var(--color-pink-500) 12%,#171d27);
+    --color-pink-100:color-mix(in srgb,var(--color-pink-500) 18%,#171d27);
+    --color-pink-200:color-mix(in srgb,var(--color-pink-500) 38%,#171d27);
+    --color-rose-50:color-mix(in srgb,var(--color-rose-500) 12%,#171d27);
+    --color-rose-100:color-mix(in srgb,var(--color-rose-500) 18%,#171d27);
+    --color-rose-200:color-mix(in srgb,var(--color-rose-500) 38%,#171d27);
+    --color-red-50:color-mix(in srgb,var(--color-red-500) 12%,#171d27);
+    --color-red-100:color-mix(in srgb,var(--color-red-500) 18%,#171d27);
+    --color-red-200:color-mix(in srgb,var(--color-red-500) 38%,#171d27);
+
+    --background:#10141b; --foreground:#f4f6fc;
+    --color-slate-50:#10141b; --color-slate-100:#212936;
+    --color-slate-200:#303947; --color-slate-300:#455265;
+    --color-slate-400:#9aaabd; --color-slate-500:#abb9ca;
+    --color-slate-600:#bec9d9; --color-slate-700:#d3ddea;
+    --color-slate-800:#e2eaf5; --color-slate-900:#f1f4fc; --color-slate-950:#fafbff;
+    --panel:#191f29; --raised:#252d3a; --pressed:#34365c;
+    --brand:#aba7ff; --hairline:#303947;
+  }
+  html[data-theme=light] {
+    color-scheme:light;
+    --panel:#fff; --raised:#f2f4fa; --pressed:#e9e9ff; --brand:#5144cc; --hairline:#e2e6f0;
+  }
+  @layer utilities {
+    html:not([data-theme=light]) :is(.bg-white,.bg-white\/95,.bg-white\/90,.bg-white\/80,.bg-gray-50,.bg-zinc-50) {background-color:var(--panel)}
+    html:not([data-theme=light]) :is(.bg-slate-800,.bg-slate-900,.bg-slate-950) {background-color:#101827}
+    html:not([data-theme=light]) :is(.border-slate-800,.border-slate-700,.border-gray-200) {border-color:var(--hairline)}
+    html:not([data-theme=light]) :is(.text-slate-300,.text-slate-200,.text-gray-500,.text-gray-600,.text-gray-700,.text-gray-800,.text-gray-900){color:#c4cfdf}
+    html:not([data-theme=light]) :is(.hover\:bg-white,.hover\:bg-slate-800,.hover\:bg-slate-50):hover {background:var(--raised)}
+    html:not([data-theme=light]) :is(.text-amber-600,.text-amber-700,.text-amber-800,.text-amber-900,.text-amber-950,[class^="text-orange-"],[class*=" text-orange-"],[class^="text-yellow-"],[class*=" text-yellow-"]) {color:#ffca7b}
+    html:not([data-theme=light]) :is([class^="text-green-"],[class*=" text-green-"],[class^="text-teal-"],[class*=" text-teal-"],[class^="text-emerald-"],[class*=" text-emerald-"],[class^="text-lime-"],[class*=" text-lime-"]) {color:#73dec1}
+    html:not([data-theme=light]) :is([class^="text-red-"],[class*=" text-red-"],[class^="text-rose-"],[class*=" text-rose-"],[class^="text-pink-"],[class*=" text-pink-"]) {color:#ff9da9}
+    html:not([data-theme=light]) :is([class^="text-blue-"],[class*=" text-blue-"],[class^="text-cyan-"],[class*=" text-cyan-"],[class^="text-sky-"],[class*=" text-sky-"]) {color:#95c9ff}
+    html:not([data-theme=light]) :is([class^="text-violet-"],[class*=" text-violet-"],[class^="text-purple-"],[class*=" text-purple-"],[class^="text-indigo-"],[class*=" text-indigo-"]) {color:#c0baff}
+    html:not([data-theme=light]) .text-white {color:white}
+    html:not([data-theme=light]) img.bg-white {background:white}
+  }
+  html:not([data-theme=light]) :is(.recharts-default-tooltip,.leaflet-popup-content-wrapper,.leaflet-popup-tip) {color:#161c26}
+  html:not([data-theme=light]) .recharts-cartesian-axis-tick-value {fill:#b3c1d6}
+  html:not([data-theme=light]) .recharts-cartesian-grid line {stroke:#384352}
+  html:not([data-theme=light]) :is(input,textarea,select) {border-color:#414b5e}
+  html:not([data-theme=light]) option {background:#202937;color:white}
+  body {font-variant-numeric:tabular-nums}
+  button,summary {cursor:pointer}
+  :is(button,input,select,textarea):focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+  .joy-rail {background:#101723;color:#eef2ff;border-right:1px solid #29303e}
+  .joy-rail nav a {color:#b8c4d7;border-radius:13px;padding:13px 15px}
+  .joy-rail nav a:hover {background:#212c40;color:white}
+  .joy-rail nav .joy-selected,.joy-rail nav .joy-selected:hover {background:#dcdafe;color:#372e82;font-weight:650}
+  .joy-rail nav a svg {width:19px;height:19px}
+  .joy-rail>div {border-color:#29303e}
+  .joy-header {background:color-mix(in srgb,var(--background) 88%,transparent);backdrop-filter:blur(18px)}
+  .joy-main {min-width:0}
+  .joy-main h1 {font-size:clamp(1.45rem,2.3vw,2rem);line-height:1.2;letter-spacing:-.042em}
+  .joy-main :is(.rounded-xl,.rounded-2xl).border {border-radius:18px}
+  .joy-main .shadow-xs {box-shadow:0 4px 18px #080c1610}
+  :is(button,a).bg-slate-900.text-white,button.bg-amber-600.text-white {background:#584bd5;color:#fff}
+  :is(button,a).bg-slate-900.text-white:hover,button.bg-amber-600.text-white:hover {background:#483ac5}
+  :is(button,input,textarea,select):is(.rounded-md,.rounded-lg) {border-radius:11px}
+  [role=tablist] {border-radius:14px;scrollbar-width:thin}
+  [role=tablist] [role=tab] {border-radius:10px;min-height:32px}
+  [role=tablist] [role=tab][aria-selected=true] {background:var(--pressed);color:var(--brand);font-weight:650}
+  .joy-settings[role=tablist] {display:grid;height:auto;background:none;padding:0;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .joy-settings[role=tablist] button {background:var(--panel);border:1px solid var(--hairline);padding:16px;text-align:left;gap:14px;justify-content:start;white-space:normal;border-radius:16px}
+  .joy-settings[role=tablist] button[aria-selected=true] {border-color:var(--brand)}
+  .joy-settings small {display:block;color:var(--color-slate-500);font-weight:400;font-size:12px;margin-top:3px}
+  .joy-settings svg {width:42px;height:42px;border-radius:13px;padding:10px;flex:none;background:#e7e5ff;color:#473794}
+  .joy-settings button:nth-child(3n+1) svg {background:#ffefd6;color:#8c4b04}
+  .joy-settings button:nth-child(3n) svg {background:#d3f4e9;color:#05584b}
+  .joy-stats {display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:12px}
+  .joy-stats>div {padding:17px;border-radius:17px;font-size:13px;font-weight:550;overflow-wrap:anywhere}
+  .joy-stats strong {display:block;margin-top:5px;font-size:clamp(1.15rem,2vw,1.75rem);line-height:1.25;letter-spacing:-.04em}
+  [data-tone=honey] {--tint:#ffefd6;--ink:#774009}
+  [data-tone=sky] {--tint:#deedff;--ink:#134e85}
+  [data-tone=mint] {--tint:#d4f4e9;--ink:#065949}
+  [data-tone=lilac] {--tint:#e8e6ff;--ink:#403689}
+  :is(.joy-stats,.joy-metrics)>[data-tone] {background:var(--tint);color:var(--ink);border:0}
+  .joy-metrics [data-tone] :is(p,span) {color:inherit}
+  .joy-metrics a:hover {transform:translateY(-2px)}
+  .joy-dock {position:fixed;inset:auto 0 0;z-index:35;align-items:center;background:var(--panel);border-top:1px solid var(--hairline);padding:6px 4px calc(env(safe-area-inset-bottom) + 6px)}
+  .joy-dock a {flex:1;display:grid;justify-items:center;gap:4px;padding:7px 0;border-radius:12px;font-size:10px;font-weight:550;color:var(--color-slate-500)}
+  .joy-dock [aria-current] {background:var(--pressed);color:var(--brand)}
+  @media(max-width:1023px) {
+    .joy-dock {display:flex}
+    .joy-main {padding-bottom:calc(94px + env(safe-area-inset-bottom))}
+    html {scroll-padding-bottom:94px}
+    .joy-settings[role=tablist] {grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+  @media(max-width:640px) {
+    .joy-header {height:56px;padding-inline:8px}
+    .joy-header>div {gap:3px}
+    .joy-main {padding-inline:12px}
+    .joy-main [role=tablist]:not(.joy-settings) {width:100%;height:auto;max-width:100%;overflow-x:auto}
+    .joy-main [role=tab] {min-height:38px}
+    .joy-stats {grid-template-columns:1fr 1fr;grid-auto-flow:row;gap:8px}
+    .joy-stats>div {padding:13px}
+    .joy-stats>div:last-child:nth-child(odd) {grid-column:1/-1}
+    .joy-settings[role=tablist] button {flex-direction:column;align-items:start;gap:6px;padding:12px;font-size:13px}
+    .joy-settings small {display:none}
+    .joy-main input:not([type=checkbox]):not([type=radio]),.joy-main select {max-width:100%;min-height:40px;font-size:16px}
+    .joy-main .joy-list :is(table,tbody,tr,td) {display:block;width:100%;min-width:0;white-space:normal}
+    .joy-main .joy-list thead {display:none}
+    .joy-main .joy-list tr {padding:12px;border-bottom:1px solid var(--hairline)}
+    .joy-main .joy-list td {text-align:left;padding:4px;overflow-wrap:anywhere}
+    .joy-main .joy-list td:before {content:attr(data-label);font-size:11px;color:var(--color-slate-500);margin-right:6px}
+  }
+}
+
+@media screen {
+  .joy-main nav[aria-label="Payroll steps"] button[aria-current=step] {background:#5144c4;color:white;border-color:transparent}
+  .joy-main nav[aria-label="Payroll steps"] button[aria-current=step] p {color:white}
+  .joy-focus {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:14px}
+  .joy-focus>div {border-radius:18px;background:var(--panel);padding:16px;min-width:0}
+  .joy-focus button[aria-pressed] {width:100%;padding:12px;border-radius:12px;display:flex;align-items:center;gap:12px;text-align:left;font-size:14px}
+  .joy-focus button[aria-pressed=true] {background:var(--pressed);color:var(--brand)}
+  .joy-focus button[aria-pressed=false]:hover {background:var(--raised)}
+  .joy-focus progress {width:100%;height:8px;accent-color:#36bfa9}
+  @media(max-width:760px) {
+    .joy-focus {grid-template-columns:1fr}
+    .joy-focus>div:first-child {order:2;max-height:200px}
+    .joy-main nav[aria-label="Payroll steps"] {grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+}
+
+@media screen {
+  .joy-login {background:radial-gradient(ellipse at 20% 0,#23385a,transparent 52%),radial-gradient(ellipse at 100% 100%,#1b373c,transparent 55%),#10141b}
+  .joy-login .shadow-2xl {border-radius:24px}
+  html[data-theme=light] .joy-login {background:linear-gradient(155deg,#e4e7ff,#f7f9ff 50%,#d7f6ef)}
+  html[data-theme=light] .joy-login h1 {color:#171b39}
+  html[data-theme=light] .joy-login h1 + p {color:#4c5772}
+  html[data-theme=light] .joy-login .shadow-2xl {border-color:var(--hairline);box-shadow:0 12px 42px #29346512}
+  .joy-theme-option {border-color:var(--hairline)}
+  .joy-theme-option[aria-pressed=true], .joy-login .joy-theme-button {
+    color:var(--brand);background:var(--pressed);border-color:var(--brand)
+  }
+  .joy-login .joy-theme-button {padding-inline:12px}
+  .joy-header .joy-theme-button {color:var(--brand);background:var(--pressed)}
+  .joy-login .h-12.bg-amber-600,.joy-rail .bg-amber-600 {background:#6155da}
+  .joy-stock button[aria-pressed=true] {outline:2px solid var(--brand);outline-offset:3px}
+  .joy-metrics [data-tone] strong {color:inherit}
+  .joy-kpi [data-tone] .rounded-lg,.joy-stock button>span:first-child {background:#ffffff80;color:inherit}
+  .joy-kpi [data-tone] p {white-space:normal;overflow-wrap:anywhere}
+  .joy-kpi [data-tone] p.text-2xl {font-size:clamp(1.1rem,1.45vw,1.65rem)}
+  .joy-main :where(.border,.border-b,.border-y):not([class*="border-"]) {border-color:var(--hairline)}
+  @media(max-width:1280px) {
+    .joy-kpi [data-tone] .rounded-lg {display:none}
+    .joy-kpi [data-tone]>div {padding:13px}
+  }
+  @media(max-width:640px) {
+    .joy-kpi {gap:8px}
+    .joy-kpi [data-tone]:last-child:nth-child(odd) {grid-column:1/-1}
+    .joy-account>header p,.joy-account [role=tablist] svg,.joy-rules>div>div:first-child,.joy-rules h2 {display:none}
+    .joy-account>header {margin-bottom:10px}
+    .joy-account [role=tablist] [role=tab] {padding-inline:8px;font-size:12px;flex:1}
+    .joy-account .joy-rules {flex-wrap:nowrap;padding:9px}
+    .joy-account [aria-label="Payroll steps"] button {padding:6px 8px}
+    .joy-account [aria-label="Payroll steps"] p:last-child {display:none}
+    .joy-account [aria-label="Payroll screens"] {flex-wrap:nowrap}
+    .joy-account [aria-label="Payroll screens"] button {white-space:nowrap}
+    .joy-account [role="tabpanel"] .joy-list input[type=checkbox] {width:21px;height:21px}
+    .joy-main .joy-list {display:block;width:100%}
+    .joy-main .joy-list td:empty {display:none}
+  }
+}
+
+@media screen {
+  .joy-login[data-phone] {padding:24px 16px;min-height:100dvh}
+  .joy-login[data-phone] :is(input,button[type=submit]) {height:46px}
+  .joy-login [data-demo-admin] {grid-column:1/-1;flex-direction:row;align-items:center;gap:10px;background:var(--pressed);border-color:var(--brand)}
+  .joy-login [data-demo-admin] span:first-child {white-space:nowrap;font-size:12px}
+  .joy-login [data-demo-admin] span:last-child {margin:0;font-size:14px}
+}

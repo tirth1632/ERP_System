@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
+import { useRef, useCallback, useEffect, useState } from "react";
+import { OvertimePlans } from "./overtime-plans";
 import { toast } from "sonner";
-import { Check, CheckCircle2, Clock, RefreshCw, Search, Settings2, Timer, X } from "lucide-react";
+import { Check, CheckCircle2, Clock, RefreshCw, Search, Timer, X } from "lucide-react";
 import { emitHrmLiveUpdate, useHrmLiveRefresh } from "@/lib/hrm-live-sync";
 import { formatDateIN, formatHHMM12h, formatTimeIN } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +23,9 @@ interface OvertimeRequestRow {
   workMinutes: number;
   overtimeMinutes: number;
   overtimeApproved: boolean;
+  updatedAt: string;
+  rejected: boolean;
+  canReview: boolean;
   remarks: string | null;
   employee: {
     id: string;
@@ -57,27 +60,29 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
     approvedMinutes: 0,
   });
 
-  const loadOvertime = useCallback(async () => {
-    setLoading(true);
+  const requestSeq = useRef(0);
+  const [failed, setFailed] = useState(false);
+  const loadOvertime = useCallback(async (background = false) => {
+    const seq = ++requestSeq.current;
+    setFailed(false);
+    if (!background) setLoading(true);
     try {
       const res = await fetch(
         `/api/hrm/attendance/overtime?status=${encodeURIComponent(statusFilter)}`,
         { cache: "no-store" }
       );
-      if (res.ok) {
-        const data = await res.json();
-        setRequests(data.requests ?? []);
-        setSummary(
-          data.summary ?? {
-            pendingCount: 0,
-            pendingMinutes: 0,
-            approvedCount: 0,
-            approvedMinutes: 0,
-          }
-        );
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      if (seq !== requestSeq.current) return;
+      setRequests(data.requests);
+      setSummary(data.summary);
+    } catch {
+      if (seq === requestSeq.current) {
+        setFailed(true);
+        setRequests([]);
       }
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [statusFilter]);
 
@@ -85,22 +90,24 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
     void loadOvertime();
   }, [loadOvertime]);
 
-  useHrmLiveRefresh(() => void loadOvertime(), { ignoreSource: "overtime" });
+  useHrmLiveRefresh(() => void loadOvertime(true), { ignoreSource: "overtime" });
 
   async function decideOvertime(
-    attendanceRecordId: string,
+    row: OvertimeRequestRow,
     decision: "APPROVE" | "REJECT"
   ) {
-    setBusyId(attendanceRecordId);
+    if (busyId) return;
+    setBusyId(row.id);
     try {
       const res = await fetch("/api/hrm/attendance/overtime", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ attendanceRecordId, decision }),
+        body: JSON.stringify({ attendanceRecordId: row.id, updatedAt: row.updatedAt, decision }),
       });
       const out = await res.json();
       if (!res.ok) {
         toast.error(out.error || "Failed to update overtime request");
+        if (res.status === 409) await loadOvertime();
         return;
       }
       toast.success(
@@ -110,6 +117,8 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
       );
       await loadOvertime();
       emitHrmLiveUpdate("overtime");
+    } catch {
+      toast.error("Could not confirm the decision. Refresh before retrying.");
     } finally {
       setBusyId(null);
     }
@@ -126,7 +135,8 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+      <OvertimePlans />
+      <div hidden={failed} className={failed ? "hidden" : "phone-metrics grid grid-cols-1 sm:grid-cols-3 gap-3.5"}>
         <Card>
           <CardContent className="p-4 flex items-center justify-between">
             <div>
@@ -173,7 +183,7 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
           <div>
             <CardTitle className="text-base">Overtime Requests</CardTitle>
             <CardDescription>
-              Approve or reject extra hours worked by eligible Plant and Contract staff before payroll runs.
+              {canApprove ? "Review recorded overtime before payroll runs." : "Review your recorded overtime and decisions."}
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -188,39 +198,36 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
             </div>
             <Select
               className="w-36 h-8 text-xs"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Overtime status" value={statusFilter}
+              disabled={!!busyId} onChange={(e) => setStatusFilter(e.target.value)}
             >
               <option value="PENDING">Pending Approval</option>
               <option value="APPROVED">Approved</option>
+              <option value="REJECTED">Rejected</option>
               <option value="ALL">All Overtime</option>
             </Select>
-            <Button variant="outline" size="sm" onClick={loadOvertime} title="Refresh overtime requests">
+            <Button variant="outline" size="sm" onClick={() => loadOvertime()} aria-label="Refresh overtime requests" disabled={!!busyId || loading} title="Refresh overtime requests">
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
-            <Link href="/settings?tab=hrm-attendance">
-              <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5">
-                <Settings2 className="h-3.5 w-3.5" /> Work Hours Settings
-              </Button>
-            </Link>
+
           </div>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           {loading ? (
             <p className="text-sm text-slate-500 py-4">Loading overtime requests...</p>
-          ) : filtered.length === 0 ? (
+          ) : failed ? <p role="alert">Overtime data unavailable. Use Refresh to retry.</p> : filtered.length === 0 ? (
             <p className="text-sm text-slate-500 py-4">
               No overtime requests found for the selected filter.
             </p>
           ) : (
-            <Table>
+            <Table className="phone-records">
               <TableHeader>
                 <TableRow>
                   <TableHead>Employee</TableHead>
                   <TableHead>Date</TableHead>
                   <TableHead>Shift</TableHead>
-                  <TableHead>Starting Time</TableHead>
-                  <TableHead>Ending Time</TableHead>
+                  <TableHead>Estimated OT start</TableHead>
+                  <TableHead>Check-out</TableHead>
                   <TableHead>Worked / OT</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Action</TableHead>
@@ -234,19 +241,19 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
                       : null;
                   return (
                     <TableRow key={r.id}>
-                      <TableCell>
+                      <TableCell data-label="Employee">
                         <p className="font-medium text-slate-900">{r.employee.fullName}</p>
                         <p className="text-xs text-slate-500">
                           {r.employee.empCode} &bull; {r.employee.empGroup} (
                           {r.employee.employmentType})
                         </p>
                       </TableCell>
-                      <TableCell className="text-xs whitespace-nowrap">
+                      <TableCell data-label="Date" className="text-xs whitespace-nowrap">
                         <p className="font-medium text-slate-800">{formatDateIN(r.date)}</p>
                       </TableCell>
-                      <TableCell className="text-xs whitespace-nowrap">
+                      <TableCell data-label="Shift" className="text-xs whitespace-nowrap">
                         <p className="font-medium text-slate-900">
-                          {r.shift?.name ?? "Plant Shift"}
+                          {r.shift?.name ?? "No shift assigned"}
                         </p>
                         {r.shift && (
                           <p className="text-slate-500">
@@ -255,64 +262,55 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
                           </p>
                         )}
                       </TableCell>
-                      <TableCell className="text-xs whitespace-nowrap">
-                        <p className="font-semibold text-slate-900">
-                          {formatTimeIN(r.checkInAt)}
+                      <TableCell data-label="Estimated OT start" className="text-xs whitespace-nowrap">
+                        <p className="font-semibold text-amber-700">
+                          {otStartedAt ? formatTimeIN(otStartedAt) : "—"}
                         </p>
-                        {r.shift?.startTime && (
-                          <p className="text-[11px] text-slate-500">
-                            Shift: {formatHHMM12h(r.shift.startTime)}
-                          </p>
-                        )}
+                        <p className="text-[11px] text-slate-500">Estimated OT start</p>
                       </TableCell>
-                      <TableCell className="text-xs whitespace-nowrap">
+                      <TableCell data-label="Check-out" className="text-xs whitespace-nowrap">
                         <p className="font-semibold text-slate-900">
                           {formatTimeIN(r.checkOutAt)}
                         </p>
-                        {otStartedAt ? (
-                          <p className="text-[11px] text-amber-700">
-                            OT from {formatTimeIN(otStartedAt)}
-                          </p>
-                        ) : r.shift?.endTime ? (
-                          <p className="text-[11px] text-slate-500">
-                            Shift end: {formatHHMM12h(r.shift.endTime)}
-                          </p>
-                        ) : null}
+                        <p className="text-[11px] text-slate-500">Check-out</p>
                       </TableCell>
-                      <TableCell className="text-xs whitespace-nowrap">
-                        <p>{(r.workMinutes / 60).toFixed(1)}h worked</p>
+                      <TableCell data-label="Worked / OT" className="text-xs whitespace-nowrap">
+                        <p>
+                          {(r.workMinutes / 60).toFixed(1)}h worked
+                          {r.checkInAt ? ` (${formatTimeIN(r.checkInAt)})` : ""}
+                        </p>
                         <Badge variant="warning" className="mt-0.5">
                           +{(r.overtimeMinutes / 60).toFixed(1)}h ({r.overtimeMinutes} min OT)
                         </Badge>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-label="Status">
                         <Badge variant={r.overtimeApproved ? "success" : "warning"}>
-                          {r.overtimeApproved ? "APPROVED" : "PENDING"}
+                          {r.rejected ? "REJECTED" : r.overtimeApproved ? "APPROVED" : "PENDING"}
                         </Badge>
                       </TableCell>
-                      <TableCell>
-                        {canApprove && !r.overtimeApproved ? (
+                      <TableCell data-label="Action">
+                        {canApprove && r.canReview && !r.overtimeApproved && !r.rejected ? (
                           <div className="flex gap-1.5">
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={busyId === r.id}
-                              onClick={() => void decideOvertime(r.id, "APPROVE")}
+                              disabled={busyId !== null}
+                              onClick={() => void decideOvertime(r, "APPROVE")}
                             >
                               <Check className="h-3.5 w-3.5 text-emerald-600" /> Approve
                             </Button>
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={busyId === r.id}
-                              onClick={() => void decideOvertime(r.id, "REJECT")}
+                              disabled={busyId !== null}
+                              onClick={() => void decideOvertime(r, "REJECT")}
                             >
                               <X className="h-3.5 w-3.5 text-red-600" /> Reject
                             </Button>
                           </div>
                         ) : (
                           <span className="text-xs text-slate-400">
-                            {r.overtimeApproved ? "Included in payroll" : "—"}
+                            {r.overtimeApproved ? "Approved for payroll" : "—"}
                           </span>
                         )}
                       </TableCell>

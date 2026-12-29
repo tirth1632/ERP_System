@@ -8,8 +8,9 @@ export const dynamic = "force-dynamic";
 export default async function CrmPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  if (!hasPermission(user.role, "leads:read")) {
-    redirect("/");
+  if (user.mustChangePassword) redirect("/change-password");
+  if (!hasPermission(user, "leads:read")) {
+    redirect("/forbidden");
   }
 
   const bootstrap = await getCrmWorkspaceBootstrap(user);
@@ -23,13 +24,14 @@ export default async function CrmPage() {
       initialFollowUps={bootstrap.followUps}
       initialQuotations={bootstrap.quotations}
       permissions={{
-        canWriteLeads: hasPermission(user.role, "leads:write"),
-        canDeleteLeads: hasPermission(user.role, "leads:delete"),
-        canWriteCustomers: hasPermission(user.role, "customers:write"),
-        canDeleteCustomers: hasPermission(user.role, "customers:delete"),
-        canWriteActivities: hasPermission(user.role, "activities:write"),
-        canWriteQuotes: hasPermission(user.role, "quotations:write"),
-        canAssignOwner: !isRecordScopedToUser(user.role),
+        canWriteLeads: !user.isViewAsPreview && hasPermission(user, "leads:write"),
+        canDeleteLeads: !user.isViewAsPreview && hasPermission(user, "leads:delete"),
+        canWriteCustomers: !user.isViewAsPreview && hasPermission(user, "customers:write"),
+        canDeleteCustomers: !user.isViewAsPreview && hasPermission(user, "customers:delete"),
+        canWriteActivities: !user.isViewAsPreview && hasPermission(user, "activities:write"),
+        canReadQuotes: hasPermission(user, "quotations:read"),
+        canWriteQuotes: !user.isViewAsPreview && hasPermission(user, "quotations:write"),
+        canAssignOwner: !user.isViewAsPreview && !isRecordScopedToUser(user),
       }}
     />
   );

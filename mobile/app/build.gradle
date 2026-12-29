@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' version '9.3.1' }
+
+def portal = providers.gradleProperty('portal').getOrElse('http://127.0.0.1:3000')
+if (portal != 'http://127.0.0.1:3000' && !(portal ==~ /https:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?/))
+    throw new GradleException('Use a trusted HTTPS portal origin without a trailing slash')
+android {
+    namespace = 'in.joyous.employee'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'in.joyous.employee'
+        minSdk = 30
+        targetSdk = 36
+        versionCode = 8
+        versionName = '1.7'
+        testInstrumentationRunner = 'in.joyous.employee.PortalSmoke'
+        buildConfigField 'String', 'PORTAL', '"' + portal + '"'
+    }
+    buildFeatures { buildConfig = true }
+    sourceSets.debug.res.srcDir(layout.buildDirectory.dir("generated/phone-res").get().asFile)
+    buildTypes { debug { applicationIdSuffix = '.debug' } }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+def wifiRoot = layout.buildDirectory.file("generated/phone-res/raw/joyous_pc.pem")
+tasks.register("provisionPhone", Exec) {
+    commandLine "python", rootProject.file("wifi-cert.py"), "provision", wifiRoot.get().asFile
+}
+tasks.configureEach { if (name == "preDebugBuild") dependsOn "provisionPhone" }
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { variant ->
+        variant.enable = portal.startsWith('https://')
+    }
+}

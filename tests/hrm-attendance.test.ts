@@ -109,6 +109,19 @@ describe("Duplicate Punch Guard & Server Time Attendance", () => {
     expect(validOut.valid).toBe(true);
   });
 
+  it("reopens tracking on a second check-in while retaining completed minutes", () => {
+    const result = evaluateDailyAttendance({
+      punches: [
+        { punchType: PunchType.CHECK_IN, serverTimestamp: new Date("2026-12-02T01:30:00Z") },
+        { punchType: PunchType.CHECK_OUT, serverTimestamp: new Date("2026-12-02T06:30:00Z") },
+        { punchType: PunchType.CHECK_IN, serverTimestamp: new Date("2026-12-02T07:30:00Z") },
+      ],
+      shift: PLANT_SHIFT, empGroup: EmployeeGroup.PLANT, employmentType: EmploymentType.PERMANENT,
+    });
+    expect(result.lastCheckOutAt).toBeNull();
+    expect(result.workMinutes).toBe(300);
+  });
+
   it("allows multiple punches per day and sums work intervals", () => {
     // 07:00 IST = 01:30 UTC; 10h total work -> 2h overtime for Plant Permanent
     const res = evaluateDailyAttendance({

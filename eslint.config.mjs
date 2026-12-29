@@ -13,8 +13,10 @@ const eslintConfig = [
   ...compat.extends("next/core-web-vitals", "next/typescript"),
   {
     ignores: [
+      "Joyus_Website/**",
       "node_modules/**",
       ".next/**",
+      ".joyous-build/**",
       "out/**",
       "build/**",
       "next-env.d.ts",

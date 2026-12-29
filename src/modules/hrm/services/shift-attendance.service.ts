@@ -201,7 +201,7 @@ export function evaluateDailyAttendance(params: {
   return {
     status,
     firstCheckInAt,
-    lastCheckOutAt,
+    lastCheckOutAt: openIn ? null : lastCheckOutAt,
     workMinutes,
     overtimeMinutes,
     isLate,

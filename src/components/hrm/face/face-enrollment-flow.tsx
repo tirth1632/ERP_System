@@ -166,6 +166,9 @@ export function FaceEnrollmentFlow({
       }
       setLiveFeedback(data.feedback ?? []);
       setQualityOk(Boolean(data.qualityOk));
+    } catch {
+      setQualityOk(false);
+      setLiveFeedback(["Face analysis unavailable. Check the PC connection and retry."]);
     } finally {
       setAnalyzing(false);
     }
@@ -216,6 +219,8 @@ export function FaceEnrollmentFlow({
       }
 
       toast.success(`Captured ${stepDef.key}`);
+    } catch {
+      toast.error("Could not verify the sample. Check the PC connection and retry.");
     } finally {
       setAnalyzing(false);
     }
@@ -259,6 +264,8 @@ export function FaceEnrollmentFlow({
       setSamples([]);
       await loadConsentState();
       onCompleted();
+    } catch {
+      toast.error("Could not confirm enrollment. Check your face status before retrying.");
     } finally {
       setSubmitting(false);
     }
@@ -343,7 +350,7 @@ export function FaceEnrollmentFlow({
             <CardTitle className="text-base">
               {faceStatus === "NOT_ENROLLED"
                 ? "Register Your Face (Required for Attendance)"
-                : "Biometric Face Enrollment & DPDP Privacy"}
+                : "Face setup & privacy"}
             </CardTitle>
           </div>
           <CardDescription className="mt-1">

@@ -18,6 +18,8 @@ import {
   DEFAULT_WHATSAPP_TEMPLATES,
 } from "../src/modules/shared/services/settings.service";
 import { seedHrm } from "./seed-hrm";
+import { migrateAndSeedDemoPortalUsers } from "../src/lib/rbac-seed";
+import { ensureDefaultOrgBranchesAndDemoSetup } from "../src/modules/settings/org-chart.service";
 
 const prisma = new PrismaClient();
 
@@ -56,61 +58,71 @@ async function main() {
 
   const superAdmin = await prisma.user.upsert({
     where: { email: "admin@joyousindustries.in" },
-    update: {},
+    update: { role: Role.ADMIN, roleCode: "ADMIN" },
     create: {
       name: "Rajesh Patel",
       email: "admin@joyousindustries.in",
       passwordHash,
       phone: "+91-9727590994",
-      role: Role.SUPER_ADMIN,
+      mobileNormalized: "9727590994",
+      role: Role.ADMIN,
+      roleCode: "ADMIN",
     },
   });
 
   const salesManager = await prisma.user.upsert({
     where: { email: "manager@joyousindustries.in" },
-    update: {},
+    update: { role: Role.SALES_HEAD, roleCode: "SALES_HEAD" },
     create: {
       name: "Neha Desai",
       email: "manager@joyousindustries.in",
       passwordHash,
       phone: "+91-9825011223",
-      role: Role.SALES_MANAGER,
+      mobileNormalized: "9825011223",
+      role: Role.SALES_HEAD,
+      roleCode: "SALES_HEAD",
     },
   });
 
   const salesExec1 = await prisma.user.upsert({
     where: { email: "exec@joyousindustries.in" },
-    update: {},
+    update: { role: Role.EMPLOYEE, roleCode: "EMPLOYEE" },
     create: {
       name: "Karan Shah",
       email: "exec@joyousindustries.in",
       passwordHash,
       phone: "+91-9898033445",
-      role: Role.SALES_EXECUTIVE,
+      mobileNormalized: "9898033445",
+      role: Role.EMPLOYEE,
+      roleCode: "EMPLOYEE",
     },
   });
 
   const salesExec2 = await prisma.user.upsert({
     where: { email: "exec2@joyousindustries.in" },
-    update: {},
+    update: { role: Role.EMPLOYEE, roleCode: "EMPLOYEE" },
     create: {
       name: "Priya Mehta",
       email: "exec2@joyousindustries.in",
       passwordHash,
       phone: "+91-9879055667",
-      role: Role.SALES_EXECUTIVE,
+      mobileNormalized: "9879055667",
+      role: Role.EMPLOYEE,
+      roleCode: "EMPLOYEE",
     },
   });
 
   await prisma.user.upsert({
     where: { email: "viewer@joyousindustries.in" },
-    update: {},
+    update: { role: Role.ADMIN, roleCode: "ADMIN" },
     create: {
       name: "Amit Joshi",
       email: "viewer@joyousindustries.in",
       passwordHash,
       phone: "+91-9824077889",
-      role: Role.VIEWER,
+      mobileNormalized: "9824077889",
+      role: Role.ADMIN,
+      roleCode: "ADMIN",
     },
   });
 
@@ -563,6 +575,8 @@ async function main() {
   }
 
   await seedHrm(prisma);
+  await migrateAndSeedDemoPortalUsers(prisma);
+  await ensureDefaultOrgBranchesAndDemoSetup(prisma, { forceResetDemoLayout: false });
 
   console.log("Seed completed successfully!");
 }

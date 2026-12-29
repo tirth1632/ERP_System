@@ -374,12 +374,12 @@ export function SalaryManagementView({
 
       <Card>
         <CardContent className="p-0 overflow-x-auto">
-          <Table>
+          <Table className="joy-list">
             <TableHeader>
               <TableRow>
                 <TableHead>Employee</TableHead>
                 <TableHead>Monthly Gross</TableHead>
-                <TableHead>Basic</TableHead>
+                <TableHead>Basic<div className="text-[10px]"><span className="text-violet-600">Basic</span> + <span className="text-emerald-700">allowances</span></div></TableHead>
                 <TableHead>Take-home estimate</TableHead>
                 <TableHead>Setup &amp; Bank Warnings</TableHead>
                 <TableHead className="text-right">Action</TableHead>
@@ -418,13 +418,16 @@ export function SalaryManagementView({
                         {emp.overtimeEligible ? " • OT Eligible" : ""}
                       </p>
                     </TableCell>
-                    <TableCell className="text-xs font-bold text-slate-900">
+                    <TableCell data-label="Monthly gross" className="text-xs font-bold text-slate-900">
                       {cur ? formatINR(cur.grossMonthly) : <span className="text-red-600">Not set</span>}
                     </TableCell>
-                    <TableCell className="text-xs text-slate-700">
+                    <TableCell data-label="Basic" className="text-xs text-slate-700">
                       {cur ? formatINR(cur.basic) : "—"}
+                      {cur && cur.grossMonthly > 0 && <div className="mt-2 flex h-2 w-32 overflow-hidden rounded-full bg-emerald-500" title={"Basic + allowances · estimated deductions " + formatINR(cur.grossMonthly-estTakeHome)}>
+                        <span className="bg-violet-500" style={{width: Math.min(100,100*cur.basic/cur.grossMonthly)+"%"}}/>
+                      </div>}
                     </TableCell>
-                    <TableCell className="text-xs font-semibold text-emerald-700">
+                    <TableCell data-label="Est. take-home" className="text-xs font-semibold text-emerald-700">
                       {cur ? formatINR(estTakeHome) : "—"}
                     </TableCell>
                     <TableCell>
@@ -1678,27 +1681,10 @@ export function MyPayslipsAndDeclarationsView({
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-slate-500">YTD Gross Earnings (FY {workspace.fyYear})</p>
-            <p className="text-xl font-bold text-slate-900 mt-1">{formatINR(my.ytdTotals.gross)}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-slate-500">YTD Take-home Paid</p>
-            <p className="text-xl font-bold text-emerald-700 mt-1">{formatINR(my.ytdTotals.net)}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-slate-500">YTD PF &amp; TDS</p>
-            <p className="text-sm font-bold text-slate-900 mt-1">
-              PF {formatINR(my.ytdTotals.pf)} &bull; TDS {formatINR(my.ytdTotals.tds)}
-            </p>
-          </CardContent>
-        </Card>
+      <div className="joy-stats">
+        <div data-tone="sky">Gross · FY {workspace.fyYear}<strong>{formatINR(my.ytdTotals.gross)}</strong></div>
+        <div data-tone="mint">Take-home this year<strong>{formatINR(my.ytdTotals.net)}</strong></div>
+        <div data-tone="lilac">Deductions this year<p className="mt-2">PF {formatINR(my.ytdTotals.pf)} · TDS {formatINR(my.ytdTotals.tds)}</p></div>
       </div>
 
       <Card>
@@ -1708,11 +1694,11 @@ export function MyPayslipsAndDeclarationsView({
             My Released Payslips
           </CardTitle>
           <CardDescription className="text-xs">
-            Branded Joyous Industries PDF payslips with earnings, statutory deductions &amp; YTD summary.
+            Download a PDF to see your pay and deductions for the month.
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
-          <Table>
+          <Table className="joy-list">
             <TableHeader>
               <TableRow>
                 <TableHead>Month</TableHead>
@@ -1740,9 +1726,9 @@ export function MyPayslipsAndDeclarationsView({
                     <TableCell className="text-xs">
                       {ps.workingDays - ps.lopDays}d paid / {ps.lopDays}d LOP
                     </TableCell>
-                    <TableCell className="text-xs">{formatINR(ps.grossEarnings)}</TableCell>
-                    <TableCell className="text-xs">{formatINR(ps.totalDeductions)}</TableCell>
-                    <TableCell className="text-xs font-bold text-emerald-700">
+                    <TableCell data-label="Gross" className="text-xs">{formatINR(ps.grossEarnings)}</TableCell>
+                    <TableCell data-label="Deductions" className="text-xs">{formatINR(ps.totalDeductions)}</TableCell>
+                    <TableCell data-label="Take-home" className="text-xs font-bold text-emerald-700">
                       {formatINR(ps.netPay)}
                     </TableCell>
                     <TableCell>

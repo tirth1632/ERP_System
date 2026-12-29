@@ -12,10 +12,25 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
+
 import cv2
 import numpy as np
 
 from common import extract_embeddings, get_face_app, match_embedding
+
+_FACE_APP_LOCK = threading.Lock()
+_FACE_APP_READY = False
+
+
+def ensure_face_app_ready():
+    global _FACE_APP_READY
+    if _FACE_APP_READY:
+        return get_face_app()
+    with _FACE_APP_LOCK:
+        app = get_face_app()
+        _FACE_APP_READY = True
+        return app
 
 
 def decode_base64_image(data_url: str) -> np.ndarray:
@@ -65,7 +80,7 @@ def analyze_single_frame(image_b64: str):
     bgr = decode_base64_image(image_b64)
     img_h, img_w = bgr.shape[:2]
     img_area = float(max(1, img_h * img_w))
-    app = get_face_app()
+    app = ensure_face_app_ready()
     faces = app.get(bgr)
     extracted = extract_embeddings(bgr)
     high_conf_count = sum(1 for item in extracted if float(item["det_score"]) > 0.7)
@@ -146,7 +161,7 @@ def detect_liveness(frames_b64: list[str]):
     rois = []
     embeddings = []
 
-    app = get_face_app()
+    app = ensure_face_app_ready()
 
     for idx, b64 in enumerate(frames_b64):
         bgr = decode_base64_image(b64)
@@ -222,7 +237,7 @@ class FaceServiceHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self._send(200, {"status": "ok", "engine": "insightface-buffalo_l"})
+            self._send(200, {"status": "ok", "ready": _FACE_APP_READY, "engine": "insightface-buffalo_l"})
             return
         self._send(404, {"error": "Not found"})
 
@@ -328,12 +343,12 @@ def _start_hot_reloader(server: ThreadingHTTPServer, watch_paths: list[Path]) ->
 
 
 if __name__ == "__main__":
-    # Warm up buffalo_l on startup so attendance verification is fast
-    get_face_app()
     host = os.environ.get("FACE_SERVICE_HOST", "127.0.0.1")
     port = int(os.environ.get("FACE_SERVICE_PORT", "8765"))
     auto_reload = os.environ.get("FACE_AUTO_RELOAD", "true").lower() != "false"
     server = ThreadingHTTPServer((host, port), FaceServiceHandler)
+    # Warm up buffalo_l in background after binding socket so health/concurrent checks succeed right away
+    threading.Thread(target=ensure_face_app_ready, daemon=True).start()
     if auto_reload:
         here = Path(__file__).resolve().parent
         _start_hot_reloader(server, [here / "service.py", here / "common.py"])

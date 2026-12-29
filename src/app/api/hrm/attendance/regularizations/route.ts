@@ -57,6 +57,11 @@ export async function GET(request: Request) {
   if (error) return error;
 
   const { searchParams } = new URL(request.url);
+  const from = searchParams.get("fromDate");
+  const to = searchParams.get("toDate");
+  if ((from && !z.string().date().safeParse(from).success) || (to && !z.string().date().safeParse(to).success) || (from && to && from > to)) {
+    return NextResponse.json({ error: "Invalid correction date range" }, { status: 400 });
+  }
   const filters = {
     status: (searchParams.get("status") || "ALL") as ApprovalStatus | "ALL",
     fromDate: searchParams.get("fromDate") || undefined,

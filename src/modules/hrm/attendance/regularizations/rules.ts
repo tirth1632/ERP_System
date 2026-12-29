@@ -117,11 +117,16 @@ export function shouldAutoEscalatePendingRequest(params: {
 export function canActorApproveRegularization(params: {
   actorUserId: string;
   actorEmployeeId: string | null;
-  actorRole: Role;
+  actorRole: Role | string;
   actorHrmRole: HrmRole | null;
+  actorDepartmentId?: string | null;
+  actorActingDepartmentIds?: string[];
+  actorActingForHeadIds?: string[];
   requesterEmployeeId: string;
   requesterUserId?: string | null;
   reportingManagerId?: string | null;
+  requesterDepartmentId?: string | null;
+  requesterHrmRole?: HrmRole | null;
   approvalStage: string;
   requiresHrApproval: boolean;
 }): {
@@ -141,19 +146,38 @@ export function canActorApproveRegularization(params: {
   }
 
   const isHrOrSuperAdmin =
+    params.actorRole === "ADMIN" ||
     params.actorRole === Role.SUPER_ADMIN ||
+    params.actorRole === Role.ADMIN ||
     params.actorHrmRole === HrmRole.HR_ADMIN;
 
+  if (!isHrOrSuperAdmin && (params.requesterHrmRole === HrmRole.MANAGER || params.requesterHrmRole === HrmRole.HR_ADMIN)) {
+    return {
+      allowed: false,
+      reason: "Requests raised by a Department Head require Admin approval.",
+    };
+  }
+
+  const isActing =
+    (params.reportingManagerId && params.actorActingForHeadIds?.includes(params.reportingManagerId)) ||
+    (params.requesterDepartmentId &&
+      params.actorActingDepartmentIds?.includes(params.requesterDepartmentId));
+
   const isReportingManager =
-    Boolean(params.actorEmployeeId) &&
-    Boolean(params.reportingManagerId) &&
-    params.actorEmployeeId === params.reportingManagerId;
+    (Boolean(params.actorEmployeeId) &&
+      Boolean(params.reportingManagerId) &&
+      params.actorEmployeeId === params.reportingManagerId) ||
+    (params.actorHrmRole === HrmRole.MANAGER &&
+      Boolean(params.actorDepartmentId) &&
+      Boolean(params.requesterDepartmentId) &&
+      params.actorDepartmentId === params.requesterDepartmentId) ||
+    Boolean(isActing);
 
   if (!isHrOrSuperAdmin && !isReportingManager) {
     return {
       allowed: false,
       reason:
-        "Only the employee's reporting manager, HR Admin, or Super Admin can review this request.",
+        "Only the employee's reporting Head or Admin can review this request.",
     };
   }
 

@@ -1,23 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { LookupCategory, Role } from "@prisma/client";
+import dynamic from "next/dynamic";
+import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Role } from "@prisma/client";
 import { toast } from "sonner";
 import {
   Building2,
   FileText,
   History,
-  ListChecks,
   Loader2,
   MapPin,
-  Plus,
   ShieldCheck,
   Upload,
   Users,
 } from "lucide-react";
 import { AttendanceSettingsPanel } from "@/components/hrm/attendance/attendance-settings-panel";
+import {
+  PermissionMatrixPanel,
+  UsersManagementPanel,
+} from "@/components/settings/users-matrix-panels";
 import { INDIAN_STATES, extractStateCodeFromGstin } from "@/lib/states";
-import { ROLE_LABELS } from "@/lib/rbac";
 import { formatDateTimeIN } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,15 +31,6 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
 
 export interface CompanyProfileDTO {
   id: string;
@@ -58,21 +52,13 @@ export interface CompanyProfileDTO {
   financialYear: string;
   quoteNextSeq: number;
   quoteDefaultTerms: string | null;
+  salesMaxDiscountPercent?: number;
   whatsappTemplates: {
     leadIntro: string;
     quoteShare: string;
     tdsShare: string;
     followUp: string;
   };
-}
-
-export interface LookupOptionDTO {
-  id: string;
-  category: LookupCategory;
-  label: string;
-  code: string;
-  sortOrder: number;
-  isActive: boolean;
 }
 
 export interface UserDTO {
@@ -94,51 +80,43 @@ export interface AuditLogDTO {
   actor: { name: string; email: string; role: Role } | null;
 }
 
+const Schedules = dynamic(() => import("@/components/hrm/reports/reports-workspace-view").then(m => m.ReportsWorkspaceView));
+
 export function SettingsClient({
   initialProfile,
-  initialLookups,
   initialUsers,
   initialAuditLogs,
   canEditSettings,
   canManageUsers,
+  currentUserId,
 }: {
   initialProfile: CompanyProfileDTO;
-  initialLookups: LookupOptionDTO[];
   initialUsers: UserDTO[];
   initialAuditLogs: AuditLogDTO[];
   canEditSettings: boolean;
   canManageUsers: boolean;
+  currentUserId: string;
 }) {
+  void initialUsers;
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const [showSchedules, setShowSchedules] = useState(false);
   const [profile, setProfile] = useState<CompanyProfileDTO>(initialProfile);
-  const [lookups, setLookups] = useState<LookupOptionDTO[]>(initialLookups);
-  const [users, setUsers] = useState<UserDTO[]>(initialUsers);
-  const [activeTab, setActiveTab] = useState("company");
+  const requestedTab = searchParams.get("tab") ?? "";
+  const activeTab = ["company", "quotes", "users", "permissions", "audit", "hrm-attendance"].includes(requestedTab)
+    ? requestedTab : "company";
+  const auditFilter = searchParams.get("filter") === "security" ? "SECURITY" : "ALL";
   const [savingCompany, setSavingCompany] = useState(false);
 
-  useEffect(() => {
-    const sp = new URLSearchParams(window.location.search);
-    const t = sp.get("tab");
-    if (
-      t &&
-      ["company", "quotes", "lookups", "users", "audit", "hrm-attendance"].includes(t)
-    ) {
-      setActiveTab(t);
-    }
-  }, []);
+  function setActiveTab(tab: string, filter?: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", tab);
+    if (filter) url.searchParams.set("filter", filter);
+    else url.searchParams.delete("filter");
+    window.history.replaceState(null, "", url);
+  }
+
   const [uploadingLogo, setUploadingLogo] = useState(false);
-
-  const [newSourceLabel, setNewSourceLabel] = useState("");
-  const [newLostReasonLabel, setNewLostReasonLabel] = useState("");
-
-  const [userDialogOpen, setUserDialogOpen] = useState(false);
-  const [newUser, setNewUser] = useState({
-    name: "",
-    email: "",
-    password: "",
-    phone: "",
-    role: "SALES_EXECUTIVE" as Role,
-  });
-  const [savingUser, setSavingUser] = useState(false);
 
   async function saveCompany(e: React.FormEvent) {
     e.preventDefault();
@@ -158,6 +136,7 @@ export function SettingsClient({
         ...data.profile,
         whatsappTemplates: data.profile.whatsappTemplates ?? profile.whatsappTemplates,
       });
+      router.refresh();
       toast.success("Settings saved successfully");
     } finally {
       setSavingCompany(false);
@@ -181,113 +160,41 @@ export function SettingsClient({
         return;
       }
       setProfile((p) => ({ ...p, logoUrl: data.logoUrl }));
+      router.refresh();
       toast.success("Company logo updated");
     } finally {
       setUploadingLogo(false);
     }
   }
 
-  async function addLookup(category: LookupCategory, label: string) {
-    if (!label.trim()) return;
-    const res = await fetch("/api/settings/lookups", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ category, label, sortOrder: lookups.length + 1 }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast.error(data.error || "Failed to add option");
-      return;
-    }
-    setLookups((prev) => [...prev, data.option]);
-    if (category === "LEAD_SOURCE") setNewSourceLabel("");
-    else setNewLostReasonLabel("");
-    toast.success("Option added");
-  }
-
-  async function toggleLookup(item: LookupOptionDTO) {
-    const res = await fetch("/api/settings/lookups", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: item.id, isActive: !item.isActive }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast.error(data.error || "Failed to update option");
-      return;
-    }
-    setLookups((prev) => prev.map((x) => (x.id === item.id ? data.option : x)));
-  }
-
-  async function createUser(e: React.FormEvent) {
-    e.preventDefault();
-    setSavingUser(true);
-    try {
-      const res = await fetch("/api/settings/users", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newUser),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.error || "Failed to create user");
-        return;
-      }
-      setUsers((prev) => [...prev, data.user]);
-      setNewUser({ name: "", email: "", password: "", phone: "", role: "SALES_EXECUTIVE" });
-      setUserDialogOpen(false);
-      toast.success("User created");
-    } finally {
-      setSavingUser(false);
-    }
-  }
-
-  async function updateUser(id: string, patch: { role?: Role; isActive?: boolean }) {
-    const res = await fetch("/api/settings/users", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, ...patch }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast.error(data.error || "Failed to update user");
-      return;
-    }
-    setUsers((prev) => prev.map((u) => (u.id === id ? data.user : u)));
-    toast.success("User updated");
-  }
-
-  const leadSources = lookups.filter((l) => l.category === "LEAD_SOURCE");
-  const lostReasons = lookups.filter((l) => l.category === "LOST_REASON");
-
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Settings</h1>
         <p className="text-sm text-slate-500">
-          Manage company GST details, quotation numbering, WhatsApp templates, pipeline lookups, and user roles.
+          Manage company GST details, quotation numbering, WhatsApp templates, and user roles.
         </p>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList>
+        <TabsList className="joy-settings">
           <TabsTrigger value="company" className="gap-1.5">
-            <Building2 className="h-4 w-4" /> Company &amp; GST
+            <Building2 className="h-4 w-4" /> <span>Company &amp; GST<small>Logo, address and tax details</small></span>
           </TabsTrigger>
           <TabsTrigger value="quotes" className="gap-1.5">
-            <FileText className="h-4 w-4" /> Quotation &amp; WhatsApp
-          </TabsTrigger>
-          <TabsTrigger value="lookups" className="gap-1.5">
-            <ListChecks className="h-4 w-4" /> Sources &amp; Reasons
+            <FileText className="h-4 w-4" /> <span>Quotation &amp; WhatsApp<small>Numbering and message templates</small></span>
           </TabsTrigger>
           <TabsTrigger value="users" className="gap-1.5">
-            <Users className="h-4 w-4" /> Users &amp; Roles
+            <Users className="h-4 w-4" /> <span>Users &amp; Roles<small>Teams, roles and reporting lines</small></span>
+          </TabsTrigger>
+          <TabsTrigger value="permissions" className="gap-1.5">
+            <ShieldCheck className="h-4 w-4" /> <span>Permission Matrix<small>Who can view or edit each section</small></span>
           </TabsTrigger>
           <TabsTrigger value="audit" className="gap-1.5">
-            <History className="h-4 w-4" /> Audit Log
+            <History className="h-4 w-4" /> <span>Audit Log<small>Recent activity and changes</small></span>
           </TabsTrigger>
           <TabsTrigger value="hrm-attendance" className="gap-1.5">
-            <MapPin className="h-4 w-4" /> Attendance &amp; HRM Settings
+            <MapPin className="h-4 w-4" /> <span>Attendance &amp; HRM Settings<small>Work hours and attendance rules</small></span>
           </TabsTrigger>
         </TabsList>
 
@@ -630,326 +537,144 @@ export function SettingsClient({
           </form>
         </TabsContent>
 
-        <TabsContent value="lookups">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Lead Sources</CardTitle>
-                <CardDescription>
-                  Options shown when creating or filtering leads.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {canEditSettings && (
-                  <div className="flex gap-2">
-                    <Input
-                      placeholder="Add new lead source..."
-                      value={newSourceLabel}
-                      onChange={(e) => setNewSourceLabel(e.target.value)}
-                    />
-                    <Button
-                      type="button"
-                      variant="accent"
-                      onClick={() => addLookup("LEAD_SOURCE", newSourceLabel)}
-                    >
-                      <Plus className="h-4 w-4" /> Add
-                    </Button>
-                  </div>
-                )}
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                  {leadSources.map((src) => (
-                    <div
-                      key={src.id}
-                      className="flex items-center justify-between px-3 py-2.5 text-sm"
-                    >
-                      <span className={src.isActive ? "text-slate-900" : "text-slate-400 line-through"}>
-                        {src.label}
-                      </span>
-                      {canEditSettings && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={src.isActive ? "outline" : "secondary"}
-                          onClick={() => toggleLookup(src)}
-                        >
-                          {src.isActive ? "Active" : "Disabled"}
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Lost Reasons</CardTitle>
-                <CardDescription>
-                  Required when moving a lead to the Lost stage.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {canEditSettings && (
-                  <div className="flex gap-2">
-                    <Input
-                      placeholder="Add new lost reason..."
-                      value={newLostReasonLabel}
-                      onChange={(e) => setNewLostReasonLabel(e.target.value)}
-                    />
-                    <Button
-                      type="button"
-                      variant="accent"
-                      onClick={() => addLookup("LOST_REASON", newLostReasonLabel)}
-                    >
-                      <Plus className="h-4 w-4" /> Add
-                    </Button>
-                  </div>
-                )}
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                  {lostReasons.map((reason) => (
-                    <div
-                      key={reason.id}
-                      className="flex items-center justify-between px-3 py-2.5 text-sm"
-                    >
-                      <span
-                        className={
-                          reason.isActive ? "text-slate-900" : "text-slate-400 line-through"
-                        }
-                      >
-                        {reason.label}
-                      </span>
-                      {canEditSettings && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={reason.isActive ? "outline" : "secondary"}
-                          onClick={() => toggleLookup(reason)}
-                        >
-                          {reason.isActive ? "Active" : "Disabled"}
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
+        <TabsContent value="users">
+          <UsersManagementPanel
+            currentUserId={currentUserId}
+            canManageUsers={canManageUsers}
+          />
         </TabsContent>
 
-        <TabsContent value="users">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle>Users &amp; Role-Based Access Control</CardTitle>
-                <CardDescription>
-                  Sales Executives see only their assigned leads and customers.
-                </CardDescription>
-              </div>
-              {canManageUsers && (
-                <Dialog open={userDialogOpen} onOpenChange={setUserDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button variant="accent">
-                      <Plus className="h-4 w-4" /> Add User
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent>
-                    <DialogHeader>
-                      <DialogTitle>Create CRM User</DialogTitle>
-                      <DialogDescription>
-                        Add a team member and assign their RBAC role.
-                      </DialogDescription>
-                    </DialogHeader>
-                    <form onSubmit={createUser} className="space-y-4">
-                      <div className="space-y-1.5">
-                        <Label>Full Name</Label>
-                        <Input
-                          required
-                          value={newUser.name}
-                          onChange={(e) => setNewUser({ ...newUser, name: e.target.value })}
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label>Email</Label>
-                        <Input
-                          type="email"
-                          required
-                          value={newUser.email}
-                          onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label>Phone</Label>
-                        <Input
-                          value={newUser.phone}
-                          onChange={(e) => setNewUser({ ...newUser, phone: e.target.value })}
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label>Role</Label>
-                        <Select
-                          value={newUser.role}
-                          onChange={(e) =>
-                            setNewUser({ ...newUser, role: e.target.value as Role })
-                          }
-                        >
-                          {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
-                            <option key={r} value={r}>
-                              {ROLE_LABELS[r]}
-                            </option>
-                          ))}
-                        </Select>
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label>Temporary Password</Label>
-                        <Input
-                          type="password"
-                          required
-                          minLength={6}
-                          value={newUser.password}
-                          onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                        />
-                      </div>
-                      <DialogFooter>
-                        <Button type="submit" variant="accent" disabled={savingUser}>
-                          {savingUser && <Loader2 className="h-4 w-4 animate-spin" />}
-                          Create User
-                        </Button>
-                      </DialogFooter>
-                    </form>
-                  </DialogContent>
-                </Dialog>
-              )}
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Email</TableHead>
-                    <TableHead>Phone</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {users.map((u) => (
-                    <TableRow key={u.id}>
-                      <TableCell className="font-medium">{u.name}</TableCell>
-                      <TableCell>{u.email}</TableCell>
-                      <TableCell>{u.phone || "—"}</TableCell>
-                      <TableCell>
-                        {canManageUsers ? (
-                          <Select
-                            className="w-44"
-                            value={u.role}
-                            onChange={(e) =>
-                              updateUser(u.id, { role: e.target.value as Role })
-                            }
-                          >
-                            {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
-                              <option key={r} value={r}>
-                                {ROLE_LABELS[r]}
-                              </option>
-                            ))}
-                          </Select>
-                        ) : (
-                          <Badge variant="outline">{ROLE_LABELS[u.role]}</Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {canManageUsers ? (
-                          <Button
-                            size="sm"
-                            variant={u.isActive ? "outline" : "destructive"}
-                            onClick={() => updateUser(u.id, { isActive: !u.isActive })}
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            {u.isActive ? "Active" : "Inactive"}
-                          </Button>
-                        ) : (
-                          <Badge variant={u.isActive ? "success" : "destructive"}>
-                            {u.isActive ? "Active" : "Inactive"}
-                          </Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+        <TabsContent value="permissions">
+          <PermissionMatrixPanel canEdit={canEditSettings} />
         </TabsContent>
 
         <TabsContent value="audit">
           <Card>
             <CardHeader>
-              <CardTitle>Recent Audit Trail</CardTitle>
-              <CardDescription>
-                Immutable log of create, update, delete, conversion, and login events.
-              </CardDescription>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <CardTitle>Recent Audit Trail</CardTitle>
+                  <CardDescription>
+                    Immutable log of role, invite, reporting-line, login, and data change events.
+                  </CardDescription>
+                </div>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs self-start">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("audit", "all")}
+                    className={`rounded-md px-2.5 py-1 font-medium ${
+                      auditFilter === "ALL"
+                        ? "bg-white text-slate-900 shadow-2xs"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    All Events
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("audit", "security")}
+                    className={`rounded-md px-2.5 py-1 font-medium ${
+                      auditFilter === "SECURITY"
+                        ? "bg-white text-slate-900 shadow-2xs"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    Security, Roles &amp; Invites
+                  </button>
+                </div>
+              </div>
             </CardHeader>
             <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Timestamp</TableHead>
-                    <TableHead>Actor</TableHead>
-                    <TableHead>Action</TableHead>
-                    <TableHead>Entity</TableHead>
-                    <TableHead>Record ID</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {initialAuditLogs.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-center text-slate-500 py-8">
-                        No audit events recorded yet.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    initialAuditLogs.map((log) => (
-                      <TableRow key={log.id}>
-                        <TableCell className="text-xs text-slate-500 whitespace-nowrap">
-                          {formatDateTimeIN(log.createdAt)}
-                        </TableCell>
-                        <TableCell>
-                          {log.actor ? (
-                            <div>
-                              <p className="text-sm font-medium">{log.actor.name}</p>
-                              <p className="text-xs text-slate-400">{log.actor.email}</p>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-slate-400">System / Public API</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={
-                              log.action === "DELETE"
-                                ? "destructive"
-                                : log.action === "CREATE"
-                                ? "success"
-                                : "info"
-                            }
-                          >
-                            {log.action}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>{log.entityType}</TableCell>
-                        <TableCell className="font-mono text-xs text-slate-500">
-                          {log.entityId}
-                        </TableCell>
+              {(() => {
+                const securityEntities = new Set([
+                  "User",
+                  "OrgBranch",
+                  "PortalRole",
+                  "ModulePermission",
+                  "AccessReview",
+                  "Auth",
+                ]);
+                const filteredLogs =
+                  auditFilter === "SECURITY"
+                    ? initialAuditLogs.filter(
+                        (l) =>
+                          securityEntities.has(l.entityType) ||
+                          l.action.includes("ORG_") ||
+                          l.action.includes("USER_") ||
+                          l.action.includes("ROLE") ||
+                          l.action.includes("LOGIN") ||
+                          l.action.includes("VIEW_AS") ||
+                          l.action.includes("ACCESS_REVIEW")
+                      )
+                    : initialAuditLogs;
+                return (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Timestamp</TableHead>
+                        <TableHead>Actor</TableHead>
+                        <TableHead>Action</TableHead>
+                        <TableHead>Entity</TableHead>
+                        <TableHead>Record ID</TableHead>
                       </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredLogs.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={5} className="text-center text-slate-500 py-8">
+                            No matching audit events recorded yet.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        filteredLogs.map((log) => (
+                          <TableRow key={log.id}>
+                            <TableCell className="text-xs text-slate-500 whitespace-nowrap">
+                              {formatDateTimeIN(log.createdAt)}
+                            </TableCell>
+                            <TableCell>
+                              {log.actor ? (
+                                <div>
+                                  <p className="text-sm font-medium">{log.actor.name}</p>
+                                  <p className="text-xs text-slate-400">{log.actor.email}</p>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-slate-400">System / Public API</span>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant={
+                                  log.action === "DELETE"
+                                    ? "destructive"
+                                    : log.action === "CREATE"
+                                    ? "success"
+                                    : "info"
+                                }
+                              >
+                                {log.action}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>{log.entityType}</TableCell>
+                            <TableCell className="font-mono text-xs text-slate-500">
+                              {log.entityId}
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                );
+              })()}
             </CardContent>
           </Card>
         </TabsContent>
 
         <TabsContent value="hrm-attendance">
           <AttendanceSettingsPanel />
+          <details className="mt-4 rounded-lg border p-4" onToggle={event => setShowSchedules(event.currentTarget.open)}>
+            <summary className="cursor-pointer font-medium">Scheduled HR reports</summary>
+            {showSchedules && <Schedules scheduleOnly initialSubtab="SCHEDULED_REPORTS" />}
+          </details>
         </TabsContent>
       </Tabs>
     </div>

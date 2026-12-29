@@ -6,23 +6,28 @@ import {
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
-import { HrmActor, isAccountantOrHr, isHrAdmin } from "@/modules/hrm/rbac";
+import { HrmActor, canProcessPayments, isAccountantOrHr, isHrAdmin } from "@/modules/hrm/rbac";
 import { roundTwo } from "@/modules/hrm/payroll/calculations";
 import { assertExportRateLimit } from "@/modules/hrm/services/payroll-exports.service";
 import { buildTablePdf, buildTableWorkbookXml } from "@/modules/hrm/payroll/pdf-zip";
 import {
   calculateAdvanceSettlement,
+  calculateLodgingBreakdown,
   calculateMileageAmount,
   canActorApproveExpense,
   canPayExpenseClaim,
+  CategoryPolicyRule,
   computeApprovedClaimTotals,
   shouldEscalateExpenseClaim,
+  validateExpenseSubmissionDraft,
 } from "@/modules/hrm/expenses/calculations";
 import {
   ensureExpensePolicySettings,
   evaluateClaimPolicyChecks,
   ExpenseLineDraft,
   getExpensesWorkspace,
+  expenseCustomerScope,
+  expenseEmployeeScope,
 } from "@/modules/hrm/services/expenses.service";
 
 async function notifyUsers(
@@ -39,7 +44,7 @@ async function notifyUsers(
           title: payload.title,
           message: payload.message,
           type: payload.type,
-          link: "/hrm?tab=expenses",
+          link: "/account?tab=expenses",
         },
       })
     )
@@ -52,6 +57,8 @@ export async function createOrUpdateExpenseClaim(
     id?: string;
     employeeId?: string;
     title: string;
+    periodFrom?: string | null;
+    periodTo?: string | null;
     submit: boolean;
     lines: ExpenseLineDraft[];
     hasWeekendWorkReason?: boolean;
@@ -62,21 +69,44 @@ export async function createOrUpdateExpenseClaim(
   if (!targetEmpId) throw new Error("Employee profile required to submit expense claims.");
   if (!input.lines || input.lines.length === 0) throw new Error("At least one expense line item is required.");
 
+  const customerIds = [...new Set(input.lines.flatMap(l => l.customerId ? [l.customerId] : []))];
+  const advanceIds = [...new Set(input.lines.flatMap(l => l.travelAdvanceId ? [l.travelAdvanceId] : []))];
+  const visitIds = [...new Set(input.lines.flatMap(l => l.fieldVisitId ? [l.fieldVisitId] : []))];
+  if (customerIds.length && await prisma.customer.count({
+    where: { AND: [expenseCustomerScope(actor), { id: { in: customerIds } }] },
+  }) !== customerIds.length) throw new Error("Linked customer unavailable.");
+  if (advanceIds.length && await prisma.travelAdvance.count({
+    where: { employeeId: targetEmpId, id: { in: advanceIds }, status: { in: ["APPROVED", "PAID"] } },
+  }) !== advanceIds.length) throw new Error("Linked advance unavailable.");
+  if (visitIds.length && await prisma.fieldVisit.count({
+    where: { employeeId: targetEmpId, id: { in: visitIds } },
+  }) !== visitIds.length) throw new Error("Linked field visit unavailable.");
+
   const emp = await prisma.employee.findUnique({
     where: { id: targetEmpId },
-    select: { id: true, empCode: true, fullName: true, grade: true, userId: true, reportingManager: { select: { id: true, userId: true } } },
+    select: {
+      id: true,
+      empCode: true,
+      fullName: true,
+      grade: true,
+      userId: true,
+      hrmRole: true,
+      reportingManager: { select: { id: true, userId: true } },
+    },
   });
   if (!emp) throw new Error("Employee not found.");
 
   const policy = await ensureExpensePolicySettings();
   const vehicleRates = (policy.vehicleRatesJson ?? {}) as Record<string, number>;
+  const categoryRules = (policy.categoryRulesJson ?? {}) as unknown as Record<string, CategoryPolicyRule>;
 
-  // Recompute per-km amounts strictly server-side if vehicle/odometer/km supplied
+  // Recompute Fuel per-km amounts & Lodging nights/per-night strictly server-side
   const normalizedLines = input.lines.map((l) => {
     let amt = Number(l.amount || 0);
     let perKmRate: number | null = null;
     let distKm = l.claimedKm ?? null;
-    if ((l.category === "FUEL" || l.category === "TRAVEL") && l.vehicleType && (l.claimedKm || (l.odometerEnd && l.odometerStart))) {
+    let meta = l.meta ? { ...l.meta } : {};
+    if (l.category === "FUEL" && l.vehicleType && (l.claimedKm || (l.odometerEnd && l.odometerStart))) {
       const m = calculateMileageAmount({
         odometerStart: l.odometerStart,
         odometerEnd: l.odometerEnd,
@@ -88,8 +118,41 @@ export async function createOrUpdateExpenseClaim(
       perKmRate = m.ratePerKm;
       distKm = m.distanceKm;
     }
-    return { ...l, amount: amt, perKmRate, claimedKm: distKm };
+    if (l.category === "LODGING") {
+      const lb = calculateLodgingBreakdown({
+        checkInDate: meta.checkInDate,
+        checkOutDate: meta.checkOutDate,
+        totalAmount: amt,
+      });
+      if (lb.validDates) {
+        meta = { ...meta, nights: lb.nights, perNightAmount: lb.perNightAmount };
+      }
+    }
+    return { ...l, amount: amt, perKmRate, claimedKm: distKm, meta };
   });
+
+  if (input.submit) {
+    const clientCheck = validateExpenseSubmissionDraft({
+      title: input.title,
+      periodFrom: input.periodFrom,
+      periodTo: input.periodTo,
+      employeeGrade: emp.grade,
+      lines: normalizedLines,
+      policy: {
+        noReceiptLimit: Number(policy.noReceiptLimit),
+        claimWindowDays: policy.claimWindowDays,
+        distanceMismatchPercent: policy.distanceMismatchPercent,
+        categoryRules,
+      },
+    });
+    if (!clientCheck.valid) {
+      const msgs = [
+        ...clientCheck.headerErrors,
+        ...clientCheck.lineIssues.filter((i) => i.severity === "ERROR").map((i) => i.message),
+      ];
+      throw new Error(msgs[0] || "Fix required validation errors before submitting.");
+    }
+  }
 
   const policyEval = await evaluateClaimPolicyChecks({
     employee: { id: emp.id, grade: emp.grade },
@@ -105,7 +168,18 @@ export async function createOrUpdateExpenseClaim(
 
   const totalAmount = roundTwo(normalizedLines.reduce((s, l) => s + l.amount, 0));
   const primaryLine = normalizedLines[0];
-  const nextStatus = input.submit ? ExpenseStatus.PENDING_MANAGER : ExpenseStatus.DRAFT;
+  const sortedDates = normalizedLines
+    .map((l) => (l.lineDate || "").slice(0, 10))
+    .filter(Boolean)
+    .sort();
+  const resolvedPeriodFrom = input.periodFrom?.trim() || sortedDates[0] || primaryLine.lineDate.slice(0, 10);
+  const resolvedPeriodTo = input.periodTo?.trim() || sortedDates[sortedDates.length - 1] || primaryLine.lineDate.slice(0, 10);
+
+  const nextStatus = input.submit
+    ? emp.hrmRole === HrmRole.MANAGER || emp.hrmRole === HrmRole.HR_ADMIN
+      ? ExpenseStatus.PENDING_ACCOUNTS
+      : ExpenseStatus.PENDING_MANAGER
+    : ExpenseStatus.DRAFT;
 
   const lineCreateData = normalizedLines.map((l, idx) => ({
     lineDate: new Date(`${l.lineDate.slice(0, 10)}T00:00:00Z`),
@@ -114,17 +188,20 @@ export async function createOrUpdateExpenseClaim(
     approvedAmount: l.amount,
     gstAmount: Number(l.gstAmount ?? 0),
     vendorName: l.vendorName?.trim() || null,
-    description: l.description.trim(),
+    description: l.description?.trim() || input.title.trim() || `${l.category} Expense`,
     paymentMode: l.paymentMode || "PERSONAL_CARD",
     fieldVisitId: l.fieldVisitId || null,
     customerId: l.customerId || null,
-    vehicleType: l.vehicleType || null,
-    odometerStart: l.odometerStart ?? null,
-    odometerEnd: l.odometerEnd ?? null,
-    claimedKm: l.claimedKm ?? null,
+    travelAdvanceId: l.travelAdvanceId || null,
+    vehicleType: l.category === "FUEL" ? l.vehicleType || null : null,
+    odometerStart: l.category === "FUEL" ? l.odometerStart ?? null : null,
+    odometerEnd: l.category === "FUEL" ? l.odometerEnd ?? null : null,
+    claimedKm: l.category === "FUEL" ? l.claimedKm ?? null : null,
     gpsRefKm: policyEval.computedGpsKmByLine[idx] ?? null,
-    perKmRate: l.perKmRate ?? null,
+    perKmRate: l.category === "FUEL" ? l.perKmRate ?? null : null,
     cityTier: l.cityTier || null,
+    noReceiptReason: !l.receipts || l.receipts.length === 0 ? l.noReceiptReason?.trim() || null : null,
+    metaJson: (l.meta ?? {}) as unknown as Prisma.InputJsonValue,
     status: "PENDING",
     receiptsJson: (l.receipts ?? []) as unknown as Prisma.InputJsonValue,
   }));
@@ -134,12 +211,15 @@ export async function createOrUpdateExpenseClaim(
     const existing = await prisma.expenseClaim.findUnique({ where: { id: input.id } });
     if (!existing) throw new Error("Claim not found.");
     if (existing.employeeId !== emp.id && !isHrAdmin(actor)) throw new Error("FORBIDDEN");
+    if (existing.status === ExpenseStatus.PENDING_MANAGER) {
+      throw new Error("Withdraw this claim first before editing it.");
+    }
     if (
       existing.status !== ExpenseStatus.DRAFT &&
-      existing.status !== ExpenseStatus.PENDING_MANAGER &&
-      existing.status !== ExpenseStatus.SENT_BACK
+      existing.status !== ExpenseStatus.SENT_BACK &&
+      existing.status !== ExpenseStatus.WITHDRAWN
     ) {
-      throw new Error("Only Draft, Pending Manager, or Sent-Back claims can be edited.");
+      throw new Error("Only Draft, Sent-Back, or Withdrawn claims can be edited.");
     }
 
     saved = await prisma.$transaction(async (tx) => {
@@ -150,10 +230,12 @@ export async function createOrUpdateExpenseClaim(
           title: input.title.trim(),
           category: primaryLine.category as ExpenseCategory,
           expenseDate: new Date(`${primaryLine.lineDate.slice(0, 10)}T00:00:00Z`),
+          periodFrom: new Date(`${resolvedPeriodFrom}T00:00:00Z`),
+          periodTo: new Date(`${resolvedPeriodTo}T00:00:00Z`),
           amount: totalAmount,
           approvedAmount: totalAmount,
-          description: primaryLine.description.trim(),
-          receiptUrl: primaryLine.receipts?.[0]?.url || existing.receiptUrl,
+          description: primaryLine.description?.trim() || input.title.trim(),
+          receiptUrl: primaryLine.receipts?.[0]?.url || null,
           fieldVisitId: primaryLine.fieldVisitId || null,
           customerId: primaryLine.customerId || null,
           policyFlagsJson: policyEval.flags as unknown as Prisma.InputJsonValue,
@@ -174,9 +256,11 @@ export async function createOrUpdateExpenseClaim(
         title: input.title.trim(),
         category: primaryLine.category as ExpenseCategory,
         expenseDate: new Date(`${primaryLine.lineDate.slice(0, 10)}T00:00:00Z`),
+        periodFrom: new Date(`${resolvedPeriodFrom}T00:00:00Z`),
+        periodTo: new Date(`${resolvedPeriodTo}T00:00:00Z`),
         amount: totalAmount,
         approvedAmount: totalAmount,
-        description: primaryLine.description.trim(),
+        description: primaryLine.description?.trim() || input.title.trim(),
         receiptUrl: primaryLine.receipts?.[0]?.url || null,
         fieldVisitId: primaryLine.fieldVisitId || null,
         customerId: primaryLine.customerId || null,
@@ -219,6 +303,138 @@ export async function createOrUpdateExpenseClaim(
   return saved;
 }
 
+export async function submitDraftExpenseClaim(
+  actor: HrmActor,
+  claimId: string,
+  request?: Request
+) {
+  const claim = await prisma.expenseClaim.findUnique({
+    where: { id: claimId },
+    include: {
+      lines: { orderBy: { lineDate: "asc" } },
+      employee: {
+        select: {
+          id: true,
+          fullName: true,
+          grade: true,
+          hrmRole: true,
+          reportingManager: { select: { userId: true } },
+        },
+      },
+    },
+  });
+  if (!claim) throw new Error("Claim not found.");
+  if (claim.employeeId !== actor.employeeId && !isHrAdmin(actor)) throw new Error("FORBIDDEN");
+  if (
+    claim.status !== ExpenseStatus.DRAFT &&
+    claim.status !== ExpenseStatus.SENT_BACK &&
+    claim.status !== ExpenseStatus.WITHDRAWN
+  ) {
+    throw new Error("Only Draft, Sent-Back, or Withdrawn claims can be submitted.");
+  }
+
+  const draftLines: ExpenseLineDraft[] =
+    claim.lines.length > 0
+      ? claim.lines.map((l) => ({
+          lineDate: l.lineDate.toISOString().slice(0, 10),
+          category: l.category,
+          amount: Number(l.amount),
+          gstAmount: Number(l.gstAmount),
+          vendorName: l.vendorName,
+          description: l.description,
+          paymentMode: l.paymentMode,
+          fieldVisitId: l.fieldVisitId,
+          customerId: l.customerId,
+          travelAdvanceId: l.travelAdvanceId,
+          vehicleType: l.vehicleType,
+          odometerStart: l.odometerStart !== null ? Number(l.odometerStart) : null,
+          odometerEnd: l.odometerEnd !== null ? Number(l.odometerEnd) : null,
+          claimedKm: l.claimedKm !== null ? Number(l.claimedKm) : null,
+          cityTier: l.cityTier,
+          noReceipt: !Array.isArray(l.receiptsJson) || l.receiptsJson.length === 0,
+          noReceiptReason: l.noReceiptReason,
+          meta: (l.metaJson ?? null) as ExpenseLineDraft["meta"],
+          receipts: Array.isArray(l.receiptsJson)
+            ? (l.receiptsJson as ExpenseLineDraft["receipts"])
+            : [],
+        }))
+      : [
+          {
+            lineDate: claim.expenseDate.toISOString().slice(0, 10),
+            category: claim.category,
+            amount: Number(claim.amount),
+            description: claim.description,
+            fieldVisitId: claim.fieldVisitId,
+            customerId: claim.customerId,
+            receipts: claim.receiptUrl
+              ? [{ url: claim.receiptUrl, fileName: "receipt", fileHash: "legacy" }]
+              : [],
+          },
+        ];
+
+  const policyEval = await evaluateClaimPolicyChecks({
+    employee: { id: claim.employee.id, grade: claim.employee.grade },
+    lines: draftLines,
+    excludeClaimId: claim.id,
+  });
+
+  if (policyEval.hasBlockFlags) {
+    const blocks = policyEval.flags
+      .filter((f) => f.severity === "BLOCK")
+      .map((f) => f.message)
+      .join(" ");
+    throw new Error(`Submission blocked by policy checks: ${blocks}`);
+  }
+
+  const nextStatus =
+    claim.employee.hrmRole === HrmRole.MANAGER || claim.employee.hrmRole === HrmRole.HR_ADMIN
+      ? ExpenseStatus.PENDING_ACCOUNTS
+      : ExpenseStatus.PENDING_MANAGER;
+  const existingComments = Array.isArray(claim.commentsJson) ? claim.commentsJson : [];
+  const totalAmount = Number(claim.amount);
+
+  const updated = await prisma.expenseClaim.update({
+    where: { id: claim.id },
+    data: {
+      status: nextStatus,
+      submittedAt: new Date(),
+      policyFlagsJson: policyEval.flags as unknown as Prisma.InputJsonValue,
+      hasBlockFlags: policyEval.hasBlockFlags,
+      commentsJson: [
+        ...(existingComments as unknown[]),
+        {
+          id: `c-${Date.now()}`,
+          actorName: actor.user.name,
+          role: actor.hrmRole,
+          action: "SUBMITTED",
+          text: "Submitted draft claim for approval",
+          createdAt: new Date().toISOString(),
+        },
+      ] as unknown as Prisma.InputJsonValue,
+    },
+  });
+
+  if (claim.employee.reportingManager?.userId) {
+    await notifyUsers([claim.employee.reportingManager.userId], {
+      title: `Expense Claim Submitted: ${claim.employee.fullName}`,
+      message: `${updated.claimNumber} (${updated.title || updated.category}) for Rs.${totalAmount.toLocaleString("en-IN")} awaiting Manager approval.`,
+      type: "EXPENSE_SUBMITTED",
+    });
+  }
+
+  await logAudit({
+    actorId: actor.user.id,
+    action: "UPDATE",
+    entityType: "ExpenseClaim",
+    entityId: updated.id,
+    before: { status: claim.status },
+    after: { status: updated.status, claimNumber: updated.claimNumber },
+    request,
+  });
+
+  return updated;
+}
+
 export async function reviewExpenseClaim(
   actor: HrmActor,
   input: {
@@ -229,8 +445,11 @@ export async function reviewExpenseClaim(
   },
   request?: Request
 ) {
-  const claim = await prisma.expenseClaim.findUnique({
-    where: { id: input.claimId },
+  if (!["WITHDRAW", "APPROVE", "REJECT", "SEND_BACK"].includes(input.decision)) {
+    throw new Error("Invalid claim decision.");
+  }
+  const claim = await prisma.expenseClaim.findFirst({
+    where: { id: input.claimId, employee: expenseEmployeeScope(actor) },
     include: {
       employee: { select: { id: true, fullName: true, userId: true } },
       lines: true,
@@ -244,7 +463,7 @@ export async function reviewExpenseClaim(
       throw new Error("Only Draft, Sent-Back, or Pending Manager claims can be withdrawn.");
     }
     const w = await prisma.expenseClaim.update({
-      where: { id: claim.id },
+      where: { id: claim.id, status: claim.status },
       data: { status: ExpenseStatus.WITHDRAWN, withdrawnAt: new Date() },
     });
     await logAudit({
@@ -265,26 +484,25 @@ export async function reviewExpenseClaim(
 
   const policy = await ensureExpensePolicySettings();
 
-  // Compute approved amount from line decisions (or full)
-  if (input.lineDecisions && input.lineDecisions.length > 0) {
-    for (const ld of input.lineDecisions) {
-      const origLine = claim.lines.find((l) => l.id === ld.lineId);
-      if (!origLine) continue;
-      if ((ld.status === "REDUCED" || ld.status === "REJECTED") && (!ld.reason || ld.reason.trim().length < 3)) {
-        throw new Error("A written reason is required when reducing or rejecting a claim line.");
-      }
-      await prisma.expenseClaimLine.update({
-        where: { id: ld.lineId },
-        data: {
-          status: ld.status,
-          approvedAmount: ld.status === "REJECTED" ? 0 : ld.approvedAmount ?? Number(origLine.amount),
-          decisionReason: ld.reason?.trim() || null,
-        },
-      });
+  // Validate the complete review before writing any line or changing the claim.
+  const changes = new Map<string, { status: string; approvedAmount: number; decisionReason: string | null }>();
+  for (const ld of input.lineDecisions ?? []) {
+    const line = claim.lines.find(l => l.id === ld.lineId);
+    if (!line || changes.has(ld.lineId) || !["APPROVED", "REDUCED", "REJECTED"].includes(ld.status)) {
+      throw new Error("Invalid expense line decision.");
     }
+    if (ld.status !== "APPROVED" && (!ld.reason || ld.reason.trim().length < 3)) {
+      throw new Error("A written reason is required when reducing or rejecting a claim line.");
+    }
+    const amount = ld.status === "REJECTED" ? 0 :
+      ld.status === "APPROVED" ? Number(line.amount) : ld.approvedAmount;
+    if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0 ||
+      (ld.status === "REDUCED" && amount >= Number(line.amount))) {
+      throw new Error("Enter a valid reduced amount below the claimed amount.");
+    }
+    changes.set(ld.lineId, { status: ld.status, approvedAmount: roundTwo(amount), decisionReason: ld.reason?.trim() || null });
   }
-
-  const freshLines = await prisma.expenseClaimLine.findMany({ where: { claimId: claim.id } });
+  const freshLines = claim.lines.map(line => ({ ...line, ...changes.get(line.id) }));
   const totals =
     freshLines.length > 0
       ? computeApprovedClaimTotals(
@@ -299,7 +517,10 @@ export async function reviewExpenseClaim(
   const guard = canActorApproveExpense({
     actorEmployeeId: actor.employeeId,
     claimEmployeeId: claim.employeeId,
-    actorHrmRole: actor.hrmRole,
+    actorHrmRole: isHrAdmin(actor) ? "HR_ADMIN" : claim.status === "PENDING_ACCOUNTS" && canProcessPayments(actor) ? "ACCOUNTANT" : actor.hrmRole,
+    isActingHead:
+      (actor.actingDepartmentIds?.length ?? 0) > 0 ||
+      (actor.actingForHeadEmployeeIds?.length ?? 0) > 0,
     claimStatus: claim.status,
     requiresStage3Hr: totals.approvedTotal > Number(policy.stage3ApprovalLimit),
   });
@@ -333,39 +554,49 @@ export async function reviewExpenseClaim(
   const isStage2 = claim.status === ExpenseStatus.PENDING_ACCOUNTS;
   const isStage3 = claim.status === ExpenseStatus.PENDING_HR;
 
-  const updated = await prisma.expenseClaim.update({
-    where: { id: claim.id },
-    data: {
-      status: nextStatus,
-      approvedAmount: nextStatus === ExpenseStatus.REJECTED ? 0 : totals.approvedTotal,
-      commentsJson: nextComments as unknown as Prisma.InputJsonValue,
-      ...(isStage1
-        ? {
-            managerId: actor.employeeId,
-            managerComment: input.comment?.trim() || null,
-            managerReviewedAt: new Date(),
-          }
-        : {}),
-      ...(isStage2
-        ? {
-            accountsId: actor.employeeId,
-            accountsComment: input.comment?.trim() || null,
-            accountsReviewedAt: new Date(),
-          }
-        : {}),
-      ...(isStage3
-        ? {
-            hrId: actor.user.id,
-            hrComment: input.comment?.trim() || null,
-            hrReviewedAt: new Date(),
-          }
-        : {}),
-    },
+  const updated = await prisma.$transaction(async tx => {
+    const result = await tx.expenseClaim.update({
+      where: { id: claim.id, status: claim.status, paidAt: null },
+      data: {
+        status: nextStatus,
+        approvedAmount: nextStatus === ExpenseStatus.REJECTED ? 0 : totals.approvedTotal,
+        commentsJson: nextComments as unknown as Prisma.InputJsonValue,
+        ...(isStage1
+          ? {
+              managerId: actor.employeeId,
+              managerComment: input.comment?.trim() || null,
+              managerReviewedAt: new Date(),
+            }
+          : {}),
+        ...(isStage2
+          ? {
+              accountsId: actor.employeeId,
+              accountsComment: input.comment?.trim() || null,
+              accountsReviewedAt: new Date(),
+            }
+          : {}),
+        ...(isStage3
+          ? {
+              hrId: actor.user.id,
+              hrComment: input.comment?.trim() || null,
+              hrReviewedAt: new Date(),
+            }
+          : {}),
+      },
+    });
+    for (const [id, data] of changes) {
+      await tx.expenseClaimLine.update({ where: { id, claimId: claim.id }, data });
+    }
+    return result;
   });
 
   if (nextStatus === ExpenseStatus.PENDING_ACCOUNTS) {
     const accountsUsers = await prisma.employee.findMany({
-      where: { hrmRole: HrmRole.ACCOUNTANT, userId: { not: null }, deletedAt: null },
+      where: {
+        hrmRole: { in: [HrmRole.ACCOUNTANT, HrmRole.HR_ADMIN] },
+        userId: { not: null },
+        deletedAt: null,
+      },
       select: { userId: true },
     });
     await notifyUsers(
@@ -425,6 +656,13 @@ export async function requestOrProcessTravelAdvance(
 ) {
   if (input.action === "REQUEST") {
     if (!actor.employeeId) throw new Error("Employee profile required.");
+    if (!Number.isFinite(input.amount) || Number(input.amount) <= 0 || !input.purpose?.trim()) {
+      throw new Error("Enter a positive advance amount and a tour purpose.");
+    }
+    const validDate = (date?: string) => !!date && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+    if (!validDate(input.expectedFromDate) || !validDate(input.expectedToDate) ||
+        input.expectedFromDate! > input.expectedToDate!) throw new Error("Enter a valid tour date range.");
     const cnt = await prisma.travelAdvance.count();
     const advanceNumber = `ADV-${new Date().getUTCFullYear()}-${String(cnt + 201).padStart(4, "0")}`;
     const created = await prisma.travelAdvance.create({
@@ -450,13 +688,17 @@ export async function requestOrProcessTravelAdvance(
   }
 
   if (!input.advanceId) throw new Error("advanceId is required.");
-  const adv = await prisma.travelAdvance.findUnique({ where: { id: input.advanceId } });
+  if (!["APPROVE", "REJECT"].includes(input.action)) throw new Error("Invalid advance decision.");
+  const adv = await prisma.travelAdvance.findFirst({
+    where: { id: input.advanceId, employee: expenseEmployeeScope(actor) },
+  });
   if (!adv) throw new Error("Travel advance not found.");
 
   const guard = canActorApproveExpense({
     actorEmployeeId: actor.employeeId,
     claimEmployeeId: adv.employeeId,
-    actorHrmRole: actor.hrmRole,
+    actorHrmRole: isHrAdmin(actor) ? "HR_ADMIN" : adv.status === "PENDING_ACCOUNTS" && canProcessPayments(actor) ? "ACCOUNTANT" : actor.hrmRole,
+    isActingHead: Boolean(actor.actingDepartmentIds?.length || actor.actingForHeadEmployeeIds?.length),
     claimStatus: adv.status,
     requiresStage3Hr: false,
   });
@@ -464,7 +706,7 @@ export async function requestOrProcessTravelAdvance(
 
   const nextStatus = input.action === "REJECT" ? ExpenseStatus.REJECTED : (guard.nextStatus as ExpenseStatus);
   const updated = await prisma.travelAdvance.update({
-    where: { id: adv.id },
+    where: { id: adv.id, status: adv.status },
     data: {
       status: nextStatus,
       ...(adv.status === ExpenseStatus.PENDING_MANAGER
@@ -489,6 +731,7 @@ export async function createExpensePayoutBatch(
   input: {
     claimIds: string[];
     advanceIds: string[];
+    expectedTotal?: number;
     payoutDate: string;
     paymentRef: string;
     paymentMode: "BANK_BATCH" | "UPI" | "NEFT";
@@ -496,12 +739,13 @@ export async function createExpensePayoutBatch(
   },
   request?: Request
 ) {
-  if (!isAccountantOrHr(actor)) throw new Error("Only Accountant or HR Admin can process expense payouts.");
+  if (!canProcessPayments(actor)) throw new Error("FORBIDDEN");
   if (!input.paymentRef?.trim()) throw new Error("Bank/UPI payment reference is required.");
 
   const claims = input.claimIds.length > 0
     ? await prisma.expenseClaim.findMany({
         where: { id: { in: input.claimIds } },
+        orderBy: { id: "asc" },
         include: { employee: { select: { userId: true, fullName: true } } },
       })
     : [];
@@ -512,18 +756,27 @@ export async function createExpensePayoutBatch(
       })
     : [];
 
+  if (!claims.length && !advances.length) throw new Error("Select at least one unpaid claim or advance.");
+  if (claims.length !== input.claimIds.length || advances.length !== input.advanceIds.length) {
+    throw new Error("The payout selection changed. Refresh the queue and try again.");
+  }
+  if (!["BANK_BATCH", "NEFT", "UPI"].includes(input.paymentMode)) throw new Error("Invalid payment mode.");
   for (const c of claims) {
+    if (c.reversalOfClaimId || Number(c.approvedAmount ?? c.amount) < 0) throw new Error("Reversals are handled in payroll.");
     const chk = canPayExpenseClaim({ status: c.status, paidAt: c.paidAt, payrollItemId: c.payrollItemId });
     if (!chk.allowed) throw new Error(`${c.claimNumber}: ${chk.reason}`);
   }
 
   const pDate = new Date(`${input.payoutDate.slice(0, 10)}T00:00:00Z`);
-  const cnt = await prisma.expensePayoutBatch.count();
-  const batchNumber = `PAY-EXP-${new Date().getUTCFullYear()}-${String(cnt + 101).padStart(3, "0")}`;
-
+  if (!Number.isFinite(pDate.getTime()) || pDate.toISOString().slice(0, 10) !== input.payoutDate) {
+    throw new Error("Invalid payout date.");
+  }
+  if (input.payoutDate > new Date(Date.now() + 19800000).toISOString().slice(0, 10)) throw new Error("Payment date cannot be in the future.");
   let totalPaidOut = 0;
-
   const batch = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(8434043)`;
+    const cnt = await tx.expensePayoutBatch.count();
+    const batchNumber = `PAY-EXP-${pDate.getUTCFullYear()}-${String(cnt + 101).padStart(3, "0")}`;
     const createdBatch = await tx.expensePayoutBatch.create({
       data: {
         batchNumber,
@@ -558,10 +811,10 @@ export async function createExpensePayoutBatch(
         const take = Math.min(toSettle, rem);
         if (take > 0) {
           await tx.travelAdvance.update({
-            where: { id: a.id },
+            where: { id: a.id, settledAmount: a.settledAmount, recoveredAmount: a.recoveredAmount, status: ExpenseStatus.PAID },
             data: {
               settledAmount: { increment: take },
-              ...(rem - take <= 0.01 ? { settledAt: new Date() } : {}),
+              ...(roundTwo(rem - take) === 0 ? { settledAt: new Date() } : {}),
             },
           });
           toSettle = roundTwo(toSettle - take);
@@ -570,7 +823,7 @@ export async function createExpensePayoutBatch(
 
       totalPaidOut = roundTwo(totalPaidOut + sett.netPayableToEmployee);
       await tx.expenseClaim.update({
-        where: { id: c.id },
+        where: { id: c.id, status: ExpenseStatus.APPROVED, paidAt: null, payrollItemId: null },
         data: {
           status: ExpenseStatus.PAID,
           advanceAdjustedAmount: sett.adjustedAgainstAdvance,
@@ -586,7 +839,7 @@ export async function createExpensePayoutBatch(
     for (const a of advances) {
       totalPaidOut = roundTwo(totalPaidOut + Number(a.amount));
       await tx.travelAdvance.update({
-        where: { id: a.id },
+        where: { id: a.id, status: ExpenseStatus.APPROVED, paidAt: null },
         data: {
           status: ExpenseStatus.PAID,
           paidAt: pDate,
@@ -596,12 +849,14 @@ export async function createExpensePayoutBatch(
       });
     }
 
+    if (input.expectedTotal !== undefined && input.expectedTotal !== totalPaidOut) throw new Error("The amount changed. Review the payment again.");
     return tx.expensePayoutBatch.update({
       where: { id: createdBatch.id },
       data: { totalAmount: totalPaidOut },
     });
   });
 
+  const { batchNumber } = batch;
   await notifyUsers(
     [...claims.map((c) => c.employee.userId), ...advances.map((a) => a.employee.userId)],
     {
@@ -629,9 +884,10 @@ export async function createPostPaymentReversal(
   reason: string,
   request?: Request
 ) {
-  if (!isHrAdmin(actor) && !isAccountantOrHr(actor)) throw new Error("FORBIDDEN");
+  if (!canProcessPayments(actor)) throw new Error("FORBIDDEN");
   if (!reason || reason.trim().length < 5) throw new Error("A written reason is required for a post-payment reversal.");
   const orig = await prisma.expenseClaim.findUnique({ where: { id: claimId } });
+  if (orig && (orig.reversalOfClaimId || await prisma.expenseClaim.findFirst({ where: { reversalOfClaimId: orig.id } }))) throw new Error("This claim has already been reversed.");
   if (!orig || orig.status !== ExpenseStatus.PAID) throw new Error("Only PAID claims require a reversal entry.");
 
   const rev = await prisma.expenseClaim.create({
@@ -668,6 +924,14 @@ export async function updateExpensePolicySettings(
 ) {
   if (!isHrAdmin(actor)) throw new Error("FORBIDDEN");
   const cur = await ensureExpensePolicySettings();
+  const rates = input.vehicleRates;
+  if (rates !== undefined && (!rates || Array.isArray(rates) || typeof rates !== "object")) throw new Error("Invalid vehicle rates.");
+  for (const value of [input.noReceiptLimit, input.stage3ApprovalLimit, input.distanceMismatchPercent, ...Object.values(rates ?? {})]) {
+    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) throw new Error("Enter a valid non-negative limit or rate.");
+  }
+  for (const days of [input.claimWindowDays, input.autoEscalateDays, input.advanceSettlementDays]) {
+    if (days !== undefined && (typeof days !== "number" || !Number.isInteger(days) || days < 1)) throw new Error("Days must be a positive whole number.");
+  }
   const prevHist = Array.isArray(cur.changeHistoryJson) ? (cur.changeHistoryJson as Array<Record<string, unknown>>) : [];
 
   const updated = await prisma.expensePolicySettings.update({
@@ -680,7 +944,7 @@ export async function updateExpensePolicySettings(
       autoEscalateDays: Number(input.autoEscalateDays ?? cur.autoEscalateDays),
       distanceMismatchPercent: Number(input.distanceMismatchPercent ?? cur.distanceMismatchPercent),
       advanceSettlementDays: Number(input.advanceSettlementDays ?? cur.advanceSettlementDays),
-      vehicleRatesJson: input.vehicleRates ? (input.vehicleRates as Prisma.InputJsonValue) : (cur.vehicleRatesJson as Prisma.InputJsonValue),
+      vehicleRatesJson: input.vehicleRates ? ({ ...(cur.vehicleRatesJson as Prisma.JsonObject), ...input.vehicleRates } as Prisma.InputJsonValue) : (cur.vehicleRatesJson as Prisma.InputJsonValue),
       categoryRulesJson: input.categoryRules ? (input.categoryRules as Prisma.InputJsonValue) : (cur.categoryRulesJson as Prisma.InputJsonValue),
       departmentBudgetsJson: input.departmentBudgets ? (input.departmentBudgets as Prisma.InputJsonValue) : (cur.departmentBudgetsJson as Prisma.InputJsonValue),
       changeHistoryJson: [
@@ -799,24 +1063,22 @@ export async function exportExpenseDocument(
   if (!isAccountantOrHr(actor)) throw new Error("FORBIDDEN");
 
   if (docType === "BATCH_BANK_CSV" && params.batchId) {
-    const claims = await prisma.expenseClaim.findMany({
-      where: { payoutBatchId: params.batchId },
-      include: { employee: { select: { empCode: true, fullName: true, bankName: true, bankAccountNumber: true, bankIfsc: true } } },
-    });
+    const where = { payoutBatchId: params.batchId };
+    const include = { employee: { select: { empCode: true, fullName: true, bankName: true, bankAccountNumber: true, bankIfsc: true } } } as const;
+    const [claims, advances] = await Promise.all([
+      prisma.expenseClaim.findMany({ where, include }),
+      prisma.travelAdvance.findMany({ where, include }),
+    ]);
+    if (!claims.length && !advances.length) throw new Error("Payment batch not found.");
+    const rows = [
+      ...claims.map(c => ({ employee: c.employee, reference: c.claimNumber, amount: Number(c.netPayableAmount ?? c.approvedAmount ?? c.amount), ref: c.payoutRef })),
+      ...advances.map(a => ({ employee: a.employee, reference: a.advanceNumber, amount: Number(a.amount), ref: a.paymentRef })),
+    ];
     const lines = [
-      "EmpCode,BeneficiaryName,BankName,AccountNo,IFSC,ClaimNo,NetPayableINR,PaymentRef",
-      ...claims.map((c) =>
-        [
-          c.employee.empCode,
-          `"${c.employee.fullName}"`,
-          `"${c.employee.bankName || ""}"`,
-          c.employee.bankAccountNumber || "",
-          c.employee.bankIfsc || "",
-          c.claimNumber,
-          Number(c.netPayableAmount ?? c.approvedAmount ?? c.amount),
-          c.payoutRef || "",
-        ].join(",")
-      ),
+      "EmpCode,BeneficiaryName,BankName,AccountNo,IFSC,Reference,NetPayableINR,PaymentRef",
+      ...rows.filter(r => r.amount > 0).map(({ employee: e, reference, amount, ref }) =>
+        [e.empCode, e.fullName, e.bankName, e.bankAccountNumber, e.bankIfsc, reference, amount.toFixed(2), ref]
+          .map(v => '"' + String(v ?? "").replace(/^\s*[=+@-]/, m => "'" + m).replaceAll('"', '""') + '"').join(",")),
     ];
     return { filename: `Expense-Bank-Transfer-${params.batchId}.csv`, mimeType: "text/csv; charset=utf-8", content: lines.join("\r\n") };
   }
