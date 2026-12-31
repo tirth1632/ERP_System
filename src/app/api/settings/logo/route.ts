@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import {uploadsRoot} from "@/lib/company-context";
 import path from "path";
 import fs from "fs/promises";
 import { prisma } from "@/lib/prisma";
@@ -31,11 +32,11 @@ export async function POST(request: Request) {
     );
   }
 
-  const uploadRoot = path.resolve(process.env.UPLOAD_DIR || "./uploads");
+  const uploadRoot = uploadsRoot();
   const brandingDir = path.join(uploadRoot, "branding");
   await fs.mkdir(brandingDir, { recursive: true });
 
-  const fileName = `company-logo-${Date.now()}${ext}`;
+  const fileName = `company-logo-${crypto.randomUUID()}${ext}`;
   const fullPath = path.join(brandingDir, fileName);
   const buffer = Buffer.from(await file.arrayBuffer());
   await fs.writeFile(fullPath, buffer);

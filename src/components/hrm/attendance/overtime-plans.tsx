@@ -36,15 +36,15 @@ export function OvertimePlans() {
       toast.success("Overtime request updated");
     } catch { toast.error("Unable to confirm the overtime request. Refresh before retrying."); } finally { setBusy(false); }
   }
-  return <section className="rounded-xl border bg-white p-4 space-y-3">
+  return <section className="joy-plans rounded-xl border border-slate-200 bg-white p-4 space-y-3">
     <h2 className="font-semibold">Planned overtime</h2>
     <p className="text-sm text-slate-500">Request permission before working extra hours. Payroll uses approved attendance below.</p>
     {failed ? <button type="button" onClick={load}>Plans unavailable. Retry</button> :
       !data ? <p>Loading plans…</p> : !data.rows.length && <p className="text-sm text-slate-500">No overtime plans.</p>}
-    {data?.canRequest && <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();void save(Object.fromEntries(new FormData(e.currentTarget)), e.currentTarget)}}>
-      <input aria-label="Date" required type="date" name="date" min={new Date(Date.now()+19800000).toISOString().slice(0,10)} className="rounded border p-2 text-sm"/>
-      <input required aria-label="Expected minutes" name="minutes" type="number" min="1" max="1440" placeholder="Minutes" className="w-28 rounded border p-2 text-sm"/>
-      <input required aria-label="Reason" name="reason" minLength={2} maxLength={300} placeholder="Reason for overtime" className="flex-1 rounded border p-2 text-sm"/>
+    {data?.canRequest && <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void save(Object.fromEntries(new FormData(e.currentTarget)), e.currentTarget)}}>
+      <label className="grid gap-1 text-xs font-medium">Date<input aria-label="Date" required type="date" name="date" min={new Date(Date.now()+19800000).toISOString().slice(0,10)} className="rounded border p-2 text-sm"/></label>
+      <label className="grid gap-1 text-xs font-medium">Minutes<input required aria-label="Expected minutes" name="minutes" type="number" min="1" max="1440" placeholder="Minutes" className="w-28 rounded border p-2 text-sm"/></label>
+      <label className="grid flex-1 gap-1 text-xs font-medium">Reason<input required aria-label="Reason" name="reason" minLength={2} maxLength={300} placeholder="Reason for overtime" className="min-w-40 flex-1 rounded border p-2 text-sm"/></label>
       <Button disabled={busy}>Request overtime</Button>
     </form>}
     <div className="max-h-56 overflow-auto">{data?.rows.map(r=><div key={r.id} className="flex flex-wrap items-center gap-2 border-t py-2 text-sm">

@@ -283,8 +283,8 @@ export function EmployeeProfileShell({
     <div className="space-y-6">
       {/* Breadcrumbs */}
       <nav className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
-        <Link href={account ? "/account" : "/hrm"} className="hover:text-amber-700">
-          {account ? "Account" : "HRM"}
+        <Link href={account ? "/hrm?tab=payroll" : "/hrm"} className="hover:text-amber-700">
+          {account ? "Payroll" : "HRM"}
         </Link>
         <ChevronRight className="h-3.5 w-3.5" />
         <span className="text-slate-900 font-semibold">{employee.fullName}</span>
@@ -376,8 +376,8 @@ export function EmployeeProfileShell({
           </TabsList>
           {canViewAccount && (
             <Link className="text-sm font-medium text-amber-800 hover:underline"
-              href={`/${account ? "hrm" : "account"}/employees/${employee.id}`}>
-              {account ? "View HRM profile" : "View payroll and expenses in Account"}
+              href={`/hrm/employees/${employee.id}${account ? "" : "?view=payroll"}`}>
+              {account ? "View HRM profile" : "View payroll and expenses"}
             </Link>
           )}
         </div>

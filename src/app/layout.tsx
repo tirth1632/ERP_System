@@ -3,9 +3,9 @@ import { Toaster } from "sonner";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Joyous Industries CRM",
+  title: "Joyous | Operations",
   description:
-    "Sales & HRM Portal for Joyous Industries — Construction Chemicals, Tile Adhesives, Epoxy, Grouts & Waterproofing",
+    "Joyous operations, sales and HR portal",
   manifest: "/manifest.webmanifest",
 };
 

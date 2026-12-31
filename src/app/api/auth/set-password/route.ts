@@ -1,7 +1,13 @@
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/prisma";
+import {companyDb,primary} from "@/lib/prisma";
+async function inviteDb(token:string){
+  const code=token.includes(".")?token.split(".")[0]:"main";
+  if(code==="main")return primary;
+  if(!/^[a-z][a-z0-9_]{1,29}$/.test(code)||!await primary.companySpace.findFirst({where:{code,ready:true}}))return null;
+  return companyDb(code);
+}
 import { hashInviteToken } from "@/lib/security";
 import { validatePasswordStrength } from "@/lib/rbac-matrix";
 import { logAudit } from "@/lib/audit";
@@ -20,6 +26,8 @@ export async function GET(request: Request) {
     return NextResponse.json({ valid: false, error: "Missing invite token" }, { status: 400 });
   }
 
+  const prisma=await inviteDb(token);
+  if(!prisma)return NextResponse.json({error:"Invalid invitation"},{status:400});
   const tokenHash = hashInviteToken(token);
   const user = await prisma.user.findFirst({
     where: {
@@ -54,6 +62,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: strengthErr }, { status: 400 });
   }
 
+  const prisma=await inviteDb(parsed.data.token);
+  if(!prisma)return NextResponse.json({error:"Invalid invitation"},{status:400});
   const tokenHash = hashInviteToken(parsed.data.token);
   const user = await prisma.user.findFirst({
     where: {
@@ -86,7 +96,7 @@ export async function POST(request: Request) {
     },
   });
 
-  await logAudit({
+  await logAudit({db:prisma,
     actorId: user.id,
     action: "PASSWORD_SET_VIA_INVITE",
     entityType: "User",

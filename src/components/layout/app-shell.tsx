@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CompanyPicker, useWorkspaceGuard } from "@/components/settings/company-spaces";
 import { ThemePicker } from "./theme-picker";
 import Link from "next/link";
 import Image from "next/image";
@@ -9,7 +10,7 @@ import { signOut } from "next-auth/react";
 import {
   Briefcase,
   Factory,
-  Wallet,
+  Landmark,
   Building2,
   ChevronDown,
   Eye,
@@ -26,6 +27,7 @@ import {
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { SessionUser } from "@/lib/rbac";
+import { accountAccess } from "@/modules/account/access";
 import { stockPermissions } from "@/modules/production/permissions";
 import { evaluateLegacyPermission, LegacyPermission, ModuleKey, satisfiesAccessLevel } from "@/lib/rbac-matrix";
 import { Badge } from "@/components/ui/badge";
@@ -54,9 +56,9 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard },
   { label: "CRM", href: "/crm", icon: Briefcase, moduleKey: "crm", legacyPermission: "leads:read" },
-  { label: "Production", href: "/production", icon: Factory, moduleKey: "production" },
+  { label: "Manufacturing", href: "/production", icon: Factory, moduleKey: "production" },
   { label: "HRM", href: "/hrm", icon: Users, moduleKey: "hrm_self", legacyPermission: "hrm:read" },
-  { label: "Account", href: "/account", icon: Wallet, moduleKey: "hrm_self", legacyPermission: "hrm:read" },
+  { label: "Account", href: "/account", icon: Landmark, moduleKey: "accounting_billing" },
   { label: "Settings", href: "/settings", icon: Settings, moduleKey: "settings_admin", legacyPermission: "settings:read" },
 ];
 
@@ -64,15 +66,18 @@ export function AppShell({
   user,
   companyName,
   logoUrl,
+  spaces,
   phoneAdmin = false,
   children,
 }: {
   user: SessionUser;
   companyName: string;
   logoUrl: string | null;
+  spaces:{code:string;name:string}[];
   phoneAdmin?: boolean;
   children: React.ReactNode;
 }) {
+  useWorkspaceGuard(user.company??"main");
   const currentPath = usePathname();
   const pathname = currentPath === "/dashboard" ? "/" : currentPath;
   const destination = (href: string) => phoneAdmin && href === "/" ? "/dashboard" : href;
@@ -113,6 +118,7 @@ export function AppShell({
   }
 
   const visibleItems = NAV_ITEMS.filter((item) => {
+    if (item.moduleKey === "accounting_billing") return accountAccess(user).view;
     if (item.moduleKey === "production") return stockPermissions(user).view;
     if (item.moduleKey === "settings_admin") {
       return user.roleCode === "ADMIN" && !user.isViewAsPreview &&
@@ -234,6 +240,7 @@ export function AppShell({
         </div>
       </div>
 
+      <CompanyPicker spaces={spaces} current={user.company??"main"}/>
       <nav className="flex-1 space-y-2 overflow-y-auto px-4 py-6" aria-label="Workspace">
         {visibleItems.map((item) => {
           const isActive =
@@ -337,6 +344,7 @@ export function AppShell({
               <Menu className="h-5 w-5" />
             </Button>
             <ThemePicker />
+            {(spaces.length>1 || user.company!=="main") && <span className="max-w-[24vw] truncate text-xs font-semibold sm:hidden" title={companyName}>{companyName}</span>}
             <div className="hidden sm:block">
               <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
                 {companyName} / {visibleItems.find(i => i.href === pathname)?.label ?? "Workspace"}
@@ -347,12 +355,14 @@ export function AppShell({
           <div className="flex items-center gap-3">
             {user.roleCode === "ADMIN" && !user.isViewAsPreview && (phoneAdmin
               ? <a href="/employee?quick=1" className="rounded-xl bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800">Quick HRM</a>
-              : <PhoneSync />)}
+              : user.company==="main"?<PhoneSync />:null)}
             <NotificationBell />
 
             <div className="relative border-l border-slate-200 pl-3">
               <button
                 type="button"
+                aria-label={`Account menu for ${user.name}`}
+                aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((v) => !v)}
                 className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-slate-100 transition-colors"
               >
@@ -365,6 +375,7 @@ export function AppShell({
                 <div className="sm:hidden text-xs font-semibold text-slate-900">
                   {user.name.split(" ")[0]}
                 </div>
+                <span className="hidden max-[359px]:block text-xs font-semibold">{user.name.slice(0,1)}</span>
                 <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
               </button>
 
@@ -390,7 +401,7 @@ export function AppShell({
                       </div>
                     </div>
 
-                    <Link
+                    {user.company===user.home?<><Link
                       href="/change-password"
                       onClick={() => setMenuOpen(false)}
                       className="flex items-center gap-2 px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
@@ -422,6 +433,7 @@ export function AppShell({
                       </button>
                     )}
 
+                    </>:<p className="p-3 text-xs">Switch to your main company to manage login security.</p>}
                     <button
                       type="button"
                       onClick={handleLogoutAll}
@@ -451,7 +463,7 @@ export function AppShell({
         <nav className="joy-dock lg:hidden" aria-label="Quick navigation">
           {visibleItems.map(({href, label, icon: Icon}) => (
             <Link key={href} prefetch={false} href={destination(href)} aria-current={(href === "/" ? pathname === href : pathname.startsWith(href)) ? "page" : undefined}>
-              <Icon className="size-5"/>{label === "Dashboard" ? "Home" : label === "Production" ? "Stock" : label}
+              <Icon className="size-5"/>{label === "Dashboard" ? "Home" : label === "Manufacturing" ? "Stock" : label}
             </Link>
           ))}
         </nav>

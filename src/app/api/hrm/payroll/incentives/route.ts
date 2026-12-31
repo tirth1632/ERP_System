@@ -84,6 +84,7 @@ export async function DELETE(request: Request) {
 
   const entry = await prisma.incentiveBonusEntry.findUnique({ where: { id } });
   if (!entry) return NextResponse.json({ error: "Entry not found" }, { status: 404 });
+  if(entry.sourceType==="COMMISSION")return NextResponse.json({error:"This entry belongs to Commissions."},{status:409});
   if (entry.payrollItemId) {
     return NextResponse.json(
       { error: "Cannot delete an incentive already included in a payroll run" },

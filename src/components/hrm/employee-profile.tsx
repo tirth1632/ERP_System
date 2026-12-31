@@ -34,7 +34,7 @@ export async function EmployeeProfile({ id, account = false }: { id: string; acc
   ) as ExtendedEmployeeProfile;
 
   return (
-    <EmployeeProfileShell
+    <EmployeeProfileShell key={account ? "payroll" : "records"}
       account={account}
       canViewAccount={canViewAccount}
       initialEmployee={serialized}

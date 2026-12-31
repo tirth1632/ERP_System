@@ -7,10 +7,10 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 
 type Sync = {
   canRelay: boolean;
-  internet: { address: string; code: string | null; until: number; expires: number;
+  internet: { health: "ready" | "dns" | "unavailable"; address: string; code: string | null; until: number; expires: number;
     adminCode: string | null; adminUntil: number } | null;
   addresses: { name: string; address: string }[];
-  active: { address: string; code: string; adminCode?: string } | null;
+  active: { address: string; code: string; adminCode: string | null; adminUntil: number } | null;
 };
 
 export function PhoneSync() {
@@ -22,7 +22,7 @@ export function PhoneSync() {
   const [remote, setRemote] = useState(false);
   const [error, setError] = useState("");
 
-  const sync = useCallback(async (action?: "start" | "stop" | "internet-start" | "internet-stop" | "internet-code" | "internet-admin-code", address?: string) => {
+  const sync = useCallback(async (action?: "start" | "stop" | "wifi-admin-code" | "internet-start" | "internet-retry" | "internet-stop" | "internet-code" | "internet-admin-code", address?: string) => {
     setBusy(true);
     setError("");
     try {
@@ -51,7 +51,7 @@ export function PhoneSync() {
   }, [sync]);
 
   useEffect(() => {
-    if (!open || !remote || busy || !status?.internet) return;
+    if (!open || busy || !(remote ? status?.internet : status?.active?.adminCode)) return;
     const timer = setTimeout(() => void sync(), 10000);
     return () => clearTimeout(timer);
   }, [open, remote, busy, status, sync]);
@@ -59,11 +59,12 @@ export function PhoneSync() {
   if (!local) return null;
   const session = status?.active;
   const link = status?.internet;
+  const ready = link?.health === "ready";
   return <Dialog open={open} onOpenChange={setOpen}>
     <Button variant="outline" size="sm" aria-label="Phone sync" onClick={() => { setOpen(true); void sync(); }}>
       <Smartphone className="size-4" />
       <span className="hidden sm:inline">Phone sync</span>
-      {(session || link) && <span className="size-2 rounded-full bg-emerald-500" />}
+      {(session || ready) && <span className="size-2 rounded-full bg-emerald-500" />}
     </Button>
     <DialogContent>
       <DialogHeader>
@@ -72,14 +73,22 @@ export function PhoneSync() {
       </DialogHeader>
       <div className="grid grid-cols-2 gap-2">
         <Button aria-pressed={!remote} variant={remote ? "outline" : "accent"} onClick={() => setRemote(false)}>Same Wi-Fi</Button>
-        <Button aria-pressed={remote} variant={remote ? "accent" : "outline"} onClick={() => setRemote(true)}>Mobile data {link && "· On"}</Button>
+        <Button aria-pressed={remote} variant={remote ? "accent" : "outline"} onClick={() => setRemote(true)}>Mobile data {ready && "· On"}</Button>
       </div>
       {remote ? <>
         {!status ? <p>Checking connection…</p> : !status.canRelay ?
           <p className="text-sm">To use mobile data, stop the demo server and start <b>run.bat</b> on this PC. Sign in with your regular credentials.</p>
-        : link ? <>
+        : link && !ready ? <>
+          <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+            <strong>Mobile data link not ready</strong>
+            <p>{link.health === "dns" ? "The public address is not available in DNS yet." : "The internet link could not reach this PC."} Checking again automatically.</p>
+            <p>New links can take several minutes to become available. Keep this panel open. Retry only if the problem persists. Replacing the link disconnects phones using the previous one.</p>
+          </div>
+          <Button disabled={busy} onClick={() => sync("internet-retry")}>{busy ? "Checking…" : "Retry mobile data link"}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => sync("internet-stop")}>Stop mobile data sync</Button>
+        </> : link ? <>
           <div className="space-y-3 rounded-xl bg-slate-900 p-4 text-sm text-white">
-            <p className="text-emerald-300">Link active until {new Date(link.expires).toLocaleTimeString()}</p>
+            <p className="text-emerald-300">Connection verified · Link expires at {new Date(link.expires).toLocaleTimeString()}</p>
             <p className="select-all break-all font-medium">{link.address}</p>
             <Button variant="outline" onClick={() => navigator.clipboard.writeText(link.address).catch(() => setError("Select the link above to copy it."))}>Copy link</Button>
           </div>
@@ -107,7 +116,7 @@ export function PhoneSync() {
       {process.env.NODE_ENV === "development" ? (
         <p className="text-sm text-slate-600">Demo mode is on. The employee code shows two demo employees. Use the separate admin demo code to also show Demo admin.</p>
       ) : (
-        <p className="text-sm text-slate-600">Demo logins are off. For local testing, stop the PC server, open <b>run-demo.bat</b> and pair your phone again.</p>
+        <p className="text-sm text-slate-600">Pair your phone with the code for your role, then sign in with your work email and password.</p>
       )}
       {session ? <>
         <div className="rounded-xl bg-slate-900 p-5 text-white">
@@ -117,12 +126,17 @@ export function PhoneSync() {
             <div><p className="text-xs text-slate-300">Employee code</p><strong className="text-xl tracking-widest">{session.code}</strong></div>
           </div>
         </div>
-        {session.adminCode && <details className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
-          <summary className="cursor-pointer font-semibold">Show admin demo code</summary>
-          <strong className="my-2 block text-xl tracking-widest">{session.adminCode}</strong>
-          Use only on your own phone. This code enables one-tap admin access to HRM. Never share it with employees.
-        </details>}
-        <p className="text-sm text-slate-600">In Joyous Employee, tap <b>Change PC</b>, enter the PC address and tap <b>Connect</b>. Enter the pairing code, then sign in. Stop and start sync to pair again with a different code.</p>
+        <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <strong>{process.env.NODE_ENV === "development" ? "Admin demo code" : "Admin code"}</strong>
+          {session.adminCode && <div>One use until {new Date(session.adminUntil).toLocaleTimeString()}
+            <strong className="block select-all text-xl tracking-widest">{session.adminCode}</strong>
+          </div>}
+          <p>Keep this code private. Pairing a new admin phone disconnects the previous Wi-Fi admin phone.</p>
+          <Button disabled={busy} onClick={() => sync("wifi-admin-code")}>
+            {session.adminCode ? "Replace admin code" : "Generate admin code"}
+          </Button>
+        </div>
+        <p className="text-sm text-slate-600">In Joyous Employee, tap <b>Change PC</b>, enter the PC address and tap <b>Connect</b>. Enter the pairing code, then sign in. If already paired as an employee, stop and restart Wi-Fi sync before pairing as admin. This disconnects all Wi-Fi phones.</p>
         <Button variant="outline" disabled={busy} onClick={() => sync("stop")}>Stop sync</Button>
       </> : <>
         <label className="space-y-2 text-sm font-medium">PC address

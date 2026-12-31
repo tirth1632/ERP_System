@@ -761,7 +761,10 @@ export function CompanyAttendanceView({
 
   return (
     <div className="space-y-4">
-      <Tabs value={subTab} onValueChange={setSubTab}>
+      <Tabs value={subTab} onValueChange={tab => {
+        setSubTab(tab);
+        if (location.pathname === "/hrm") history.replaceState(null, "", "/hrm?tab=attendance&subtab=" + encodeURIComponent(tab));
+      }}>
         <TabsList className="w-full justify-start">
           {!selfOnly && <TabsTrigger value="today" className="gap-1.5">
             <Clock className="h-3.5 w-3.5" /> Today&apos;s Attendance
@@ -1426,7 +1429,7 @@ export function CompanyAttendanceView({
 
                         {/* Clean Assigned Employees Table for This Site */}
                         <div className="overflow-x-auto">
-                          <Table>
+                          <Table className="phone-records">
                             <TableHeader className="bg-white border-b border-slate-200">
                               <TableRow>
                                 <TableHead className="font-semibold text-slate-600 text-xs w-[8%]">#</TableHead>
@@ -1439,15 +1442,15 @@ export function CompanyAttendanceView({
                             <TableBody className="divide-y divide-slate-100">
                               {sfv.isGlobal || sfv.assignedEmployees.length === 0 ? (
                                 <TableRow>
-                                  <TableCell className="text-xs text-slate-400">1</TableCell>
-                                  <TableCell className="text-xs text-slate-700 font-medium">
+                                  <TableCell data-label="#" className="text-xs text-slate-400">1</TableCell>
+                                  <TableCell data-label="Assigned Employee" className="text-xs text-slate-700 font-medium">
                                     {sfv.isGlobal ? "All Active Employees" : "No specific employee assigned"}
                                   </TableCell>
-                                  <TableCell className="text-xs text-slate-400">—</TableCell>
-                                  <TableCell className="text-xs text-slate-500">
+                                  <TableCell data-label="Emp Code" className="text-xs text-slate-400">—</TableCell>
+                                  <TableCell data-label="Check-In Time" className="text-xs text-slate-500">
                                     {sfv.isGlobal ? `${markedCount} marked` : "—"}
                                   </TableCell>
-                                  <TableCell className="text-right">
+                                  <TableCell data-label="Status" className="text-right">
                                     <Badge variant="outline" className="text-[11px]">
                                       {sfv.isGlobal ? "Global" : "Unassigned"}
                                     </Badge>
@@ -1466,18 +1469,18 @@ export function CompanyAttendanceView({
                                       key={emp.id}
                                       className={`hover:bg-slate-50/70 ${empIdx % 2 === 1 ? "bg-slate-50/35" : ""}`}
                                     >
-                                      <TableCell className="text-xs text-slate-400 tabular-nums">
+                                      <TableCell data-label="#" className="text-xs text-slate-400 tabular-nums">
                                         {empIdx + 1}
                                       </TableCell>
-                                      <TableCell className="text-xs font-medium text-slate-900">
+                                      <TableCell data-label="Assigned Employee" className="text-xs font-medium text-slate-900">
                                         {emp.fullName}
                                       </TableCell>
-                                      <TableCell>
+                                      <TableCell data-label="Emp Code">
                                         <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
                                           {emp.empCode}
                                         </span>
                                       </TableCell>
-                                      <TableCell className="text-xs tabular-nums text-slate-600">
+                                      <TableCell data-label="Check-In Time" className="text-xs tabular-nums text-slate-600">
                                         {marked
                                           ? new Date(marked.checkInAt).toLocaleTimeString("en-IN", {
                                               hour: "2-digit",
@@ -1486,7 +1489,7 @@ export function CompanyAttendanceView({
                                             })
                                           : "—"}
                                       </TableCell>
-                                      <TableCell className="text-right">
+                                      <TableCell data-label="Status" className="text-right">
                                         <Badge
                                           variant="outline"
                                           className={`text-[11px] font-medium ${
@@ -1527,7 +1530,7 @@ export function CompanyAttendanceView({
                 <p className="text-sm text-slate-500">No field visits logged yet.</p>
               ) : (
                 <div className="rounded-lg border border-slate-200 overflow-x-auto">
-                  <Table>
+                  <Table className="phone-records">
                     <TableHeader className="bg-slate-50/90">
                       <TableRow className="border-b border-slate-200">
                         <TableHead className="font-semibold text-slate-700 w-[5%]">#</TableHead>
@@ -1541,10 +1544,10 @@ export function CompanyAttendanceView({
                     <TableBody className="divide-y divide-slate-200">
                       {fieldVisits.map((fv, idx) => (
                         <TableRow key={fv.id} className="hover:bg-slate-50/70">
-                          <TableCell className="text-xs text-slate-400 tabular-nums">
+                          <TableCell data-label="#" className="text-xs text-slate-400 tabular-nums">
                             {idx + 1}
                           </TableCell>
-                          <TableCell>
+                          <TableCell data-label="Employee">
                             <div className="space-y-0.5">
                               <p className="text-xs font-semibold text-slate-900">{fv.employee.fullName}</p>
                               <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
@@ -1552,10 +1555,10 @@ export function CompanyAttendanceView({
                               </span>
                             </div>
                           </TableCell>
-                          <TableCell className="text-xs tabular-nums text-slate-700">
+                          <TableCell data-label="Check-In Time" className="text-xs tabular-nums text-slate-700">
                             {formatDateTimeIN(fv.checkInAt)}
                           </TableCell>
-                          <TableCell>
+                          <TableCell data-label="Customer / Site">
                             <div className="space-y-1">
                               <p className="text-xs font-semibold text-slate-900">
                                 {fv.customer?.companyName || fv.customerName}
@@ -1570,13 +1573,13 @@ export function CompanyAttendanceView({
                               )}
                             </div>
                           </TableCell>
-                          <TableCell className="text-xs text-slate-700">
+                          <TableCell data-label="Purpose & Notes" className="text-xs text-slate-700">
                             <p className="font-medium text-slate-900">{fv.purpose || "—"}</p>
                             {fv.notes && (
                               <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">{fv.notes}</p>
                             )}
                           </TableCell>
-                          <TableCell className="text-xs text-slate-600 leading-relaxed">
+                          <TableCell data-label="Location" className="text-xs text-slate-600 leading-relaxed">
                             {fv.address || "—"}
                           </TableCell>
                         </TableRow>

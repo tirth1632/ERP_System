@@ -31,3 +31,17 @@ it("shares counters, skips inaccessible CRM changes and detects edits and deleti
   vi.advanceTimersByTime(2500);
   expect(await dashboardVersion(viewer)).not.toBe(edited);
 });
+
+it("refreshes stock for manufacturing viewers only", async () => {
+  vi.useFakeTimers();
+  vi.advanceTimersByTime(60000);
+  const viewer = (roleCode:string) => ({id:"test",roleCode,matrix:getDefaultMatrixForRole(roleCode)}) as SessionUser;
+  const store=viewer("STORE_HEAD"), employee=viewer("EMPLOYEE");
+  query.mockResolvedValueOnce([{name:"StockMovement",writes:BigInt(10)}])
+    .mockResolvedValueOnce([{name:"StockMovement",writes:BigInt(11)}]);
+  const before=await dashboardVersion(store);
+  const hidden=await dashboardVersion(employee);
+  vi.advanceTimersByTime(2500);
+  expect(await dashboardVersion(store)).not.toBe(before);
+  expect(await dashboardVersion(employee)).toBe(hidden);
+});

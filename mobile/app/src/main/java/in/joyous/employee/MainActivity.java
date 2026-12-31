@@ -25,7 +25,8 @@ public class MainActivity extends Activity {
     private boolean inbox;
     private boolean visible;
     private String lastState;
-    private static final int CAMERA = 10, GPS = 11, DEVICE = 12, FILE = 13;
+    private static final int CAMERA = 10, GPS = 11, DEVICE = 12, FILE = 13, SAVE_PAYROLL = 14;
+    private PayrollExport pendingExport;
 
     private boolean systemDark() {
         return (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
@@ -196,6 +197,27 @@ public class MainActivity extends Activity {
         }
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
+            if (request.isForMainFrame() && Portal.trusted(uri.toString()) &&
+                    "/api/hrm/payroll/export".equals(uri.getEncodedPath())) {
+                if (pendingExport != null || !request.hasGesture() || !attendancePage()) return true;
+                view.evaluateJavascript("document.body.dataset.workspace", value -> {
+                    if (isDestroyed() || pendingExport != null || !attendancePage()) return;
+                    String company = value != null && value.matches("\"[a-z][a-z0-9_]{1,29}\"")
+                            ? value.substring(1, value.length() - 1) : "";
+                    pendingExport = PayrollExport.from(uri, company);
+                    if (pendingExport == null) {
+                        message("Reload payroll and try again.");
+                        return;
+                    }
+                    try {
+                        startActivityForResult(pendingExport.picker(), SAVE_PAYROLL);
+                    } catch (ActivityNotFoundException unavailable) {
+                        pendingExport = null;
+                        message("No file picker available.");
+                    }
+                });
+                return true;
+            }
             // Next.js can canonicalize the loopback login redirect to localhost.
             if (BuildConfig.DEBUG && Portal.USB.equals(Portal.origin) && request.isForMainFrame()
                     && "http".equals(uri.getScheme()) && "localhost:3000".equals(uri.getAuthority())
@@ -283,6 +305,22 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == SAVE_PAYROLL) {
+            PayrollExport export = pendingExport;
+            pendingExport = null;
+            Uri target = result == RESULT_OK && data != null ? data.getData() : null;
+            if (target != null && export != null && attendancePage()) {
+                new Thread(() -> {
+                    try {
+                        export.save(getContentResolver(), target);
+                        runOnUiThread(() -> message("Payroll file saved."));
+                    } catch (Exception failure) {
+                        runOnUiThread(() -> message("Could not save the file. Check your company and sign-in."));
+                    }
+                }).start();
+            }
+            return;
+        }
         if (code == FILE && files != null) {
             Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
             files.onReceiveValue(uploadPage() && uri != null && "content".equals(uri.getScheme()) ? new Uri[]{uri} : null);

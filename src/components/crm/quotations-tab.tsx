@@ -585,7 +585,7 @@ export function QuotationsTab({
         </div>
       ) : (
         <div className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden">
-          <Table>
+          <Table className="phone-records">
             <TableHeader>
               <TableRow>
                 <TableHead>Quote #</TableHead>
@@ -602,33 +602,33 @@ export function QuotationsTab({
                 const st = QUOTATION_STATUS_META[q.status];
                 return (
                   <TableRow key={q.id}>
-                    <TableCell className="font-mono text-xs font-semibold text-amber-700">
+                    <TableCell data-label="Quote #" className="font-mono text-xs font-semibold text-amber-700">
                       {q.quoteNumber}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label="Party">
                       <p className="font-medium text-slate-900">{q.partyName}</p>
                       <p className="text-xs text-slate-500">
                         {q.partyState} ({q.partyStateCode})
                         {q.partyGstin ? ` • ${q.partyGstin}` : ""}
                       </p>
                     </TableCell>
-                    <TableCell className="text-xs">
+                    <TableCell data-label="Supply / Tax" className="text-xs">
                       <Badge variant="outline">
                         {q.supplyType === "INTRA_STATE" ? "CGST + SGST" : "IGST"}
                       </Badge>
                       <span className="ml-1.5 text-slate-500">{q.itemCount} items</span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label="Status">
                       <Badge variant={st.variant}>{st.label}</Badge>
                     </TableCell>
-                    <TableCell className="text-xs text-slate-600">
+                    <TableCell data-label="Quote date" className="text-xs text-slate-600">
                       <p>{formatDateIN(q.quoteDate)}</p>
                       <p className="text-slate-400">Valid: {formatDateIN(q.validUntil)}</p>
                     </TableCell>
-                    <TableCell className="text-right font-semibold text-slate-900">
+                    <TableCell data-label="Grand Total" className="text-right font-semibold text-slate-900">
                       {formatINR(q.grandTotal)}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell data-label="Actions" className="text-right">
                       <div className="inline-flex items-center gap-1.5">
                         <Button
                           size="sm"
@@ -1045,7 +1045,7 @@ export function QuotationsTab({
               </div>
 
               <div className="rounded-lg border border-slate-200 overflow-hidden">
-                <Table>
+                <Table className="phone-records">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Product</TableHead>
@@ -1058,18 +1058,18 @@ export function QuotationsTab({
                   <TableBody>
                     {preview.items.map((item) => (
                       <TableRow key={item.id}>
-                        <TableCell>
+                        <TableCell data-label="Product">
                           <p className="font-medium text-slate-900 text-xs">{item.description}</p>
                           <p className="text-[11px] text-slate-400">HSN: {item.hsnCode}</p>
                         </TableCell>
-                        <TableCell className="text-right text-xs">
+                        <TableCell data-label="Qty" className="text-right text-xs">
                           {item.quantity} {item.unit}
                         </TableCell>
-                        <TableCell className="text-right text-xs">
+                        <TableCell data-label="Rate" className="text-right text-xs">
                           {formatINR(item.rate)}
                         </TableCell>
-                        <TableCell className="text-right text-xs">{item.gstRate}%</TableCell>
-                        <TableCell className="text-right font-semibold text-xs">
+                        <TableCell data-label="GST" className="text-right text-xs">{item.gstRate}%</TableCell>
+                        <TableCell data-label="Total" className="text-right font-semibold text-xs">
                           {formatINR(item.lineTotal)}
                         </TableCell>
                       </TableRow>

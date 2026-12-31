@@ -34,6 +34,7 @@ yarn-error.log*
 .env*
 !.env.example
 /uploads/
+/uploads-companies/
 /face/faces.db*
 prisma_dev.log
 __pycache__/

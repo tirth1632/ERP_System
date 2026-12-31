@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { PayrollRunStatus } from "@prisma/client";
@@ -103,7 +104,12 @@ export function PayrollWorkspaceView({
   const [workspace, setWorkspace] = useState<PayrollWorkspacePayload | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const [topView, setTopView] = useState<PayrollTopView>("monthly");
+  const requestedView = useSearchParams().get("payView");
+  const topView: PayrollTopView = requestedView === "salary" || requestedView === "payslips_history" || requestedView === "standard_rules"
+    ? requestedView : "monthly";
+  function setTopView(view: PayrollTopView) {
+    window.history.replaceState(null, "", "/hrm?tab=payroll&payView=" + view);
+  }
   const [step, setStep] = useState<PayrollStep>(1);
   const stepSyncedRunKey = useRef("");
   const setStepSyncedRunKey = (key: string) => { stepSyncedRunKey.current = key; };
@@ -643,7 +649,7 @@ export function PayrollWorkspaceView({
                     </span>
                     <div className="min-w-0">
                       <p className="text-xs font-bold truncate">
-                        {st.step} {st.label}
+                        {st.label}
                       </p>
                       <p className="text-[10px] text-slate-500 truncate">{st.shortDesc}</p>
                     </div>
@@ -733,7 +739,7 @@ export function PayrollWorkspaceView({
                     Payslips &mdash; {monthLabel} {year}
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    Download individual Joyous Industries PDF payslips or export a bulk ZIP archive.
+                    Download individual PDF payslips or export a bulk ZIP archive.
                   </CardDescription>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -811,7 +817,7 @@ export function PayrollWorkspaceView({
                   No payroll run created for {monthLabel} {year} yet.
                 </div>
               ) : (
-                <Table>
+                <Table className="phone-records">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Employee</TableHead>
@@ -832,18 +838,18 @@ export function PayrollWorkspaceView({
                     ) : (
                       filteredPayslipRows.map((it) => (
                         <TableRow key={it.id}>
-                          <TableCell className="text-xs font-semibold">
+                          <TableCell data-label="Employee" className="text-xs font-semibold">
                             {it.fullName} ({it.empCode})
                           </TableCell>
-                          <TableCell className="text-xs">{it.departmentName}</TableCell>
-                          <TableCell className="text-xs">
+                          <TableCell data-label="Department" className="text-xs">{it.departmentName}</TableCell>
+                          <TableCell data-label="Paid / Leave" className="text-xs">
                             {it.presentDays}d paid / {Math.round((it.paidLeaveDays + it.lopDays) * 100) / 100}d leave
                           </TableCell>
-                          <TableCell className="text-xs">{formatINR(it.grossEarnings)}</TableCell>
-                          <TableCell className="text-xs font-bold text-emerald-700">
+                          <TableCell data-label="Gross" className="text-xs">{formatINR(it.grossEarnings)}</TableCell>
+                          <TableCell data-label="Take-home" className="text-xs font-bold text-emerald-700">
                             {formatINR(it.netPay)}
                           </TableCell>
-                          <TableCell>
+                          <TableCell data-label="Download">
                             <a
                               href={`/api/hrm/payroll/export?type=payslip&itemId=${it.id}&passwordMode=${pwModeExport}`}
                               className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs font-medium text-blue-600 hover:bg-slate-50"
@@ -871,7 +877,7 @@ export function PayrollWorkspaceView({
               </CardDescription>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
-              <Table>
+              <Table className="phone-records">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Month</TableHead>
@@ -895,26 +901,26 @@ export function PayrollWorkspaceView({
                       const meta = getRunStatusMeta(r.status);
                       return (
                         <TableRow key={r.id}>
-                          <TableCell className="text-xs font-semibold text-slate-900">
+                          <TableCell data-label="Month" className="text-xs font-semibold text-slate-900">
                             {r.label}{" "}
                             <span className="text-[11px] font-normal text-slate-500">
                               ({r.runType})
                             </span>
                           </TableCell>
-                          <TableCell>
+                          <TableCell data-label="Status">
                             <Badge variant="outline" className={meta.badgeClass}>
                               {meta.label}
                             </Badge>
                           </TableCell>
-                          <TableCell className="text-xs">{r.totalEmployees}</TableCell>
-                          <TableCell className="text-xs">{formatINR(r.totalGross)}</TableCell>
-                          <TableCell className="text-xs font-bold text-emerald-700">
+                          <TableCell data-label="Employees" className="text-xs">{r.totalEmployees}</TableCell>
+                          <TableCell data-label="Total Gross" className="text-xs">{formatINR(r.totalGross)}</TableCell>
+                          <TableCell data-label="Total Take-home" className="text-xs font-bold text-emerald-700">
                             {formatINR(r.totalNetPay)}
                           </TableCell>
-                          <TableCell className="text-xs text-slate-600">
+                          <TableCell data-label="Approved Date" className="text-xs text-slate-600">
                             {r.lockedAt ? formatDateIN(r.lockedAt) : "Not approved"}
                           </TableCell>
-                          <TableCell className="space-x-1.5">
+                          <TableCell data-label="Actions" className="space-x-1.5">
                             <Button
                               type="button"
                               size="sm"

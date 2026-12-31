@@ -277,7 +277,7 @@ export function QuickAddExpenseCard({
         </div>
 
         {/* One-screen fields */}
-        <div className="grid gap-2 sm:grid-cols-6">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-6">
           <div>
             <Label className="text-xs">
               Date <span className="text-rose-600">*</span>
@@ -336,7 +336,7 @@ export function QuickAddExpenseCard({
 
         {/* Compact conditional row for quick categories */}
         {quickCat === "FUEL" && (
-          <div className="grid gap-2 sm:grid-cols-4 rounded border border-amber-200 bg-amber-50/40 p-2 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 rounded border border-amber-200 bg-amber-50/40 p-2 text-xs">
             <Select value={quickVehicle} onChange={(e) => setQuickVehicle(e.target.value)}>
               <option value="TWO_WHEELER">Bike (₹{data.policy.vehicleRates.TWO_WHEELER ?? 4.5}/km)</option>
               <option value="CAR">Car (₹{data.policy.vehicleRates.CAR ?? 10}/km)</option>
@@ -347,19 +347,19 @@ export function QuickAddExpenseCard({
           </div>
         )}
         {quickCat === "TRAVEL" && (
-          <div className="grid gap-2 sm:grid-cols-3 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
             <Input value={quickMeta.from || ""} onChange={(e) => setQuickMeta({ ...quickMeta, from: e.target.value })} placeholder="From *" />
             <Input value={quickMeta.to || ""} onChange={(e) => setQuickMeta({ ...quickMeta, to: e.target.value })} placeholder="To *" />
             <Input value={quickMeta.bookingRef || ""} onChange={(e) => setQuickMeta({ ...quickMeta, bookingRef: e.target.value })} placeholder="Ticket / Booking Ref *" />
           </div>
         )}
         {quickCat === "FOOD" && (
-          <div className="grid gap-2 sm:grid-cols-3 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
             <Input type="number" min="1" value={quickMeta.peopleCount ?? ""} onChange={(e) => setQuickMeta({ ...quickMeta, peopleCount: Number(e.target.value || 0) })} placeholder="Number of people *" />
           </div>
         )}
         {quickCat === "LODGING" && (
-          <div className="grid gap-2 sm:grid-cols-4 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 text-xs">
             <Input value={quickMeta.hotelName || ""} onChange={(e) => setQuickMeta({ ...quickMeta, hotelName: e.target.value })} placeholder="Hotel name *" />
             <Input value={quickMeta.city || ""} onChange={(e) => setQuickMeta({ ...quickMeta, city: e.target.value })} placeholder="City *" />
             <Input type="date" value={quickMeta.checkInDate || ""} onChange={(e) => setQuickMeta({ ...quickMeta, checkInDate: e.target.value })} title="Check-in Date" />
@@ -367,7 +367,7 @@ export function QuickAddExpenseCard({
           </div>
         )}
         {quickCat === "CLIENT_MEETING" && (
-          <div className="grid gap-2 sm:grid-cols-3 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
             <Select value={quickCustomerId} onChange={(e) => setQuickCustomerId(e.target.value)}>
               <option value="">Select CRM Customer *</option>
               {data.masters.customers.map((cu) => <option key={cu.id} value={cu.id}>{cu.companyName}</option>)}
@@ -377,13 +377,13 @@ export function QuickAddExpenseCard({
           </div>
         )}
         {quickCat === "COURIER_POSTAGE" && (
-          <div className="grid gap-2 sm:grid-cols-2 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
             <Input value={quickMeta.destination || ""} onChange={(e) => setQuickMeta({ ...quickMeta, destination: e.target.value })} placeholder="Destination *" />
             <Input value={quickMeta.consignmentNumber || ""} onChange={(e) => setQuickMeta({ ...quickMeta, consignmentNumber: e.target.value })} placeholder="Consignment / Docket # *" />
           </div>
         )}
         {quickCat === "SAMPLE_MATERIAL" && (
-          <div className="grid gap-2 sm:grid-cols-2 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
             <Select value={quickCustomerId} onChange={(e) => setQuickCustomerId(e.target.value)}>
               <option value="">Select CRM Customer *</option>
               {data.masters.customers.map((cu) => <option key={cu.id} value={cu.id}>{cu.companyName}</option>)}
@@ -425,7 +425,7 @@ export function QuickAddExpenseCard({
         )}
 
         <div className="flex flex-wrap items-end justify-between gap-2">
-          <div className="flex-1 min-w-52">
+          <div className="min-w-0 basis-full sm:flex-1 sm:min-w-52">
             <Label className="text-xs">Description (Optional)</Label>
             <Input
               value={quickDesc}
@@ -433,7 +433,7 @@ export function QuickAddExpenseCard({
               placeholder="Client lunch / highway toll / stationery (optional)..."
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"

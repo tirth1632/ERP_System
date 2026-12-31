@@ -1,4 +1,5 @@
 import { ApprovalStatus, EmployeeStatus, HrmRole, Prisma, PrismaClient } from "@prisma/client";
+
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
@@ -437,7 +438,7 @@ export async function getOrgChartWorkspace(actor: SessionUser) {
     throw new Error("FORBIDDEN");
   }
 
-  await ensureDefaultOrgBranchesAndDemoSetup(prisma);
+  if(!actor.company||actor.company==="main")await ensureDefaultOrgBranchesAndDemoSetup(prisma);
 
   const [
     branches,
@@ -2422,7 +2423,7 @@ export async function exportOrgChartExcelBuffer(actor: SessionUser) {
         rows,
       },
     ],
-    "Joyous Industries — Organisation Chart & User Directory"
+    (await prisma.companyProfile.findUnique({where:{id:"default"}}))?.companyName+" — Organisation Chart & User Directory"
   );
 
   await logAudit({

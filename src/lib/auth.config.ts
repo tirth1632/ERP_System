@@ -11,8 +11,11 @@ export const authConfig: NextAuthConfig = {
     maxAge: 60 * 60 * 24 * 7,
   },
   callbacks: {
-    jwt({ token, user, trigger, session }) {
+    jwt({ token, user }) {
       if (user) {
+        token.company=user.company??"main";
+        token.home=token.company;
+        token.homeVersion=user.sessionVersion;
         token.id = user.id;
         token.role = user.role;
         token.roleCode = user.roleCode;
@@ -21,21 +24,13 @@ export const authConfig: NextAuthConfig = {
         token.phone = user.phone ?? null;
         token.issuedAtMs = Date.now();
       }
-      if (trigger === "update" && session) {
-        if (typeof session.mustChangePassword === "boolean") {
-          token.mustChangePassword = session.mustChangePassword;
-        }
-        if (typeof session.sessionVersion === "number") {
-          token.sessionVersion = session.sessionVersion;
-        }
-        if (typeof session.roleCode === "string") {
-          token.roleCode = session.roleCode;
-        }
-      }
       return token;
     },
     session({ session, token }) {
       if (session.user) {
+        session.user.company=token.company??"main";
+        session.user.home=token.home??"main";
+        session.user.homeVersion=token.homeVersion;
         session.user.id = token.id as string;
         session.user.role = token.role as Role;
         session.user.roleCode = (token.roleCode as string) || String(token.role);
@@ -49,7 +44,7 @@ export const authConfig: NextAuthConfig = {
       const { nextUrl } = request;
       const path = nextUrl.pathname;
       const isPublicRoute =
-        path === "/login" ||
+        path === "/login" || path === "/statement" || path === "/api/statement" ||
         (path === "/api/website/inquiries" && ["POST", "OPTIONS"].includes(request.method)) ||
         path === "/set-password" ||
         path === "/forbidden" ||

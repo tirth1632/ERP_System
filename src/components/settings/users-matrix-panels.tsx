@@ -10,6 +10,8 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import { sections, currentChoice } from "@/lib/portal-access";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { formatDateTimeIN } from "@/lib/utils";
 import { OrgChartWorkspace } from "./org-chart-workspace";
@@ -33,6 +35,7 @@ interface RoleOption {
   name: string;
   description: string | null;
   isSystem: boolean;
+
 }
 
 export function UsersManagementPanel({
@@ -73,8 +76,10 @@ interface MatrixHistoryDTO {
 
 export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
   const [loading, setLoading] = useState(true);
-  const [roles, setRoles] = useState<RoleOption[]>([]);
-  const [modules, setModules] = useState<Array<{ key: string; label: string; category: string }>>([]);
+  const requested = useSearchParams().get("access");
+  const [query,setQuery] = useState(requested ?? "");
+  const [roles,setRoles] = useState<RoleOption[]>([]);
+  const visibleRoles = roles.filter(r=>[r.name,r.code].some(v=>v.toLowerCase().includes(query.trim().toLowerCase())));
   const [cells, setCells] = useState<MatrixCellDTO[]>([]);
   const [history, setHistory] = useState<MatrixHistoryDTO[]>([]);
   const [policy, setPolicy] = useState({
@@ -85,8 +90,9 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
     lockoutMinutes: 15,
   });
 
-  const [editMode, setEditMode] = useState(false);
+  const [editing, setEditMode] = useState(false);
   const [draftCells, setDraftCells] = useState<Record<string, { accessLevel: PermissionLevel; scope: DataScope }>>({});
+  const changedRoles = new Set(Object.keys(draftCells).map(key=>key.split(":")[0]));
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -95,8 +101,8 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
     code: "",
     name: "",
     description: "",
-    defaultHrmRole: HrmRole.ACCOUNTANT as HrmRole,
-    defaultScope: DataScope.ALL as DataScope,
+    defaultHrmRole: HrmRole.EMPLOYEE as HrmRole,
+    defaultScope: DataScope.OWN as DataScope,
     cloneFromRoleCode: "EMPLOYEE",
     reason: "",
   });
@@ -105,22 +111,17 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
     setLoading(true);
     try {
       const res = await fetch("/api/settings/permissions", { cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) throw new Error();
       const d = await res.json();
       setRoles(d.roles ?? []);
-      setModules(d.modules ?? []);
+
       setCells(d.cells ?? []);
       setHistory(d.history ?? []);
       if (d.policyConfig) setPolicy(d.policyConfig);
 
-      const map: Record<string, { accessLevel: PermissionLevel; scope: DataScope }> = {};
-      for (const c of d.cells ?? []) {
-        map[`${c.roleCode}:${c.moduleKey}`] = {
-          accessLevel: c.accessLevel,
-          scope: c.scope,
-        };
-      }
-      setDraftCells(map);
+      setDraftCells({});
+    } catch {
+      toast.error("Could not load role access");
     } finally {
       setLoading(false);
     }
@@ -138,7 +139,7 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
 
   async function saveMatrixChanges() {
     if (reason.trim().length < 3) {
-      toast.error("Please enter a reason (min 3 characters) before saving matrix changes.");
+      toast.error("Please enter a reason (min 3 characters) before saving changes.");
       return;
     }
     const updates: Array<{
@@ -147,16 +148,13 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
       accessLevel: PermissionLevel;
       scope: DataScope;
     }> = [];
-    for (const [key, val] of Object.entries(draftCells)) {
-      const [roleCode, moduleKey] = key.split(":");
-      const orig = cellLookup.get(key);
-      if (!orig || orig.accessLevel !== val.accessLevel || orig.scope !== val.scope) {
-        updates.push({ roleCode, moduleKey, accessLevel: val.accessLevel, scope: val.scope });
-      }
+    for (const [id, val] of Object.entries(draftCells)) {
+      const [roleCode,moduleKey] = id.split(":");
+      updates.push({roleCode,moduleKey,...val});
     }
     if (updates.length === 0) {
-      toast.info("No permission cells changed.");
-      setEditMode(false);
+      toast.info("No permissions changed.");
+      reset();
       return;
     }
 
@@ -169,13 +167,15 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || "Failed to update permission matrix");
+        toast.error(data.error || "Failed to update role access");
         return;
       }
       toast.success(`Updated ${data.changedCount} permission rule(s)`);
-      setEditMode(false);
+      reset();
       setReason("");
       await loadMatrix();
+    } catch {
+      toast.error("Could not save access. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -224,14 +224,15 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
         toast.error(d.error || "Could not create role");
         return;
       }
-      toast.success(`Role ${d.code} added cleanly — configure its cells below`);
+      toast.success(`Role ${d.code} added`);
       setRoleDialogOpen(false);
+      setQuery("");
       setNewRole({
         code: "",
         name: "",
         description: "",
-        defaultHrmRole: HrmRole.ACCOUNTANT,
-        defaultScope: DataScope.ALL,
+        defaultHrmRole: HrmRole.EMPLOYEE,
+        defaultScope: DataScope.OWN,
         cloneFromRoleCode: "EMPLOYEE",
         reason: "",
       });
@@ -241,197 +242,113 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
     }
   }
 
-  const levelBadgeColor = (level: PermissionLevel) => {
-    switch (level) {
-      case "FULL":
-        return "bg-emerald-50 text-emerald-700 border-emerald-200";
-      case "EDIT":
-        return "bg-blue-50 text-blue-700 border-blue-200";
-      case "VIEW":
-        return "bg-amber-50 text-amber-800 border-amber-200";
-      case "OWN":
-      case "ASSIGNED":
-        return "bg-indigo-50 text-indigo-700 border-indigo-200";
-      default:
-        return "bg-slate-100 text-slate-400 border-slate-200";
-    }
-  };
+  function reset() {
+    setEditMode(false);
+    setReason("");
+    setDraftCells({});
+  }
 
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12 text-sm text-slate-500">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading permission matrix...
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading role access...
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      {/* Matrix Grid Card */}
+    <div className="min-w-0 space-y-6">
       <Card>
         <CardHeader>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <ShieldCheck className="h-5 w-5 text-amber-600" />
-                Role &amp; Permission Matrix (Database-Driven)
-              </CardTitle>
-              <CardDescription>
-                Read-only matrix of all 15 modules across portal roles. Admins can toggle cells or add a new role (e.g. Accountant) without code changes.
-              </CardDescription>
-            </div>
-            {canEdit && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setRoleDialogOpen(true)}>
-                  <Plus className="mr-1 h-3.5 w-3.5" /> Add Role
-                </Button>
-                <Button
-                  size="sm"
-                  variant={editMode ? "secondary" : "accent"}
-                  onClick={() => {
-                    setEditMode((v) => !v);
-                    setReason("");
-                  }}
-                >
-                  <Edit3 className="mr-1 h-3.5 w-3.5" />
-                  {editMode ? "Cancel Edit" : "Edit Matrix"}
-                </Button>
-              </div>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CardTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-amber-600" />Role &amp; Permission Matrix</CardTitle>
+            {canEdit && !editing && <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={()=>setRoleDialogOpen(true)}><Plus className="mr-1 size-4"/>Add Role</Button>
+              <Button size="sm" variant="accent" onClick={()=>setEditMode(true)}><Edit3 className="mr-1 size-4"/>Edit Matrix</Button>
+            </div>}
           </div>
-
-          {editMode && (
-            <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-end gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5">
-              <div className="flex-1 space-y-1">
-                <Label className="text-xs text-amber-950">Reason for Permission Change (Required for Audit Log)</Label>
-                <Input
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="e.g. Enabled Purchase approval or restricted Sales discount..."
-                  className="bg-white h-9 text-xs"
-                />
-              </div>
-              <Button variant="accent" size="sm" disabled={saving} onClick={saveMatrixChanges}>
-                {saving && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                Save Matrix Changes
-              </Button>
-            </div>
-          )}
+          <CardDescription>Each column controls one role. The dashboard follows these permissions. Only admins can open Settings.</CardDescription>
         </CardHeader>
-
-        <CardContent className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="min-w-[260px]">Module</TableHead>
-                {roles.map((r) => (
-                  <TableHead key={r.code} className="min-w-[140px]">
-                    <div className="font-semibold text-slate-900">{r.name}</div>
-                    <div className="text-[10px] font-mono text-slate-400">{r.code}</div>
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {modules.map((mod) => (
-                <TableRow key={mod.key}>
-                  <TableCell>
-                    <p className="text-xs font-semibold text-slate-900">{mod.label}</p>
-                    <p className="text-[10px] text-slate-400">{mod.category}</p>
-                  </TableCell>
-                  {roles.map((r) => {
-                    const key = `${r.code}:${mod.key}`;
-                    const cell = cellLookup.get(key);
-                    const draft = draftCells[key] ?? {
-                      accessLevel: cell?.accessLevel ?? PermissionLevel.NONE,
-                      scope: cell?.scope ?? DataScope.OWN,
-                    };
-
-                    if (editMode) {
-                      return (
-                        <TableCell key={r.code} className="space-y-1">
-                          <Select
-                            className="h-7 text-[11px]"
-                            disabled={r.code === "ADMIN" && mod.key === "settings_admin"}
-                            value={draft.accessLevel}
-                            onChange={(e) =>
-                              setDraftCells((prev) => ({
-                                ...prev,
-                                [key]: {
-                                  ...draft,
-                                  accessLevel: e.target.value as PermissionLevel,
-                                },
-                              }))
-                            }
-                          >
-                            {(["FULL", "EDIT", "VIEW", "OWN", "ASSIGNED", "NONE"] as PermissionLevel[]).map(
-                              (lvl) => (
-                                <option key={lvl} value={lvl}>
-                                  {lvl}
-                                </option>
-                              )
-                            )}
-                          </Select>
-                          <Select
-                            className="h-7 text-[11px]"
-                            value={draft.scope}
-                            onChange={(e) =>
-                              setDraftCells((prev) => ({
-                                ...prev,
-                                [key]: { ...draft, scope: e.target.value as DataScope },
-                              }))
-                            }
-                          >
-                            {(["ALL", "TEAM", "ASSIGNED", "OWN"] as DataScope[]).map((sc) => (
-                              <option key={sc} value={sc}>
-                                Scope: {sc}
-                              </option>
-                            ))}
-                          </Select>
-                        </TableCell>
-                      );
-                    }
-
-                    return (
-                      <TableCell key={r.code}>
-                        <div className="space-y-1">
-                          <span
-                            className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${levelBadgeColor(
-                              draft.accessLevel
-                            )}`}
-                          >
-                            {draft.accessLevel}
-                          </span>
-                          {draft.accessLevel !== "NONE" && (
-                            <p className="text-[10px] text-slate-500">Scope: {draft.scope}</p>
-                          )}
-                          {cell?.notes && (
-                            <p className="text-[10px] text-slate-400 leading-tight">{cell.notes}</p>
-                          )}
-                        </div>
-                      </TableCell>
-                    );
-                  })}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+        <CardContent className="min-w-0 px-2 sm:px-5">
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <Input type="search" className="max-w-xs" placeholder="Find a role" aria-label="Find a role" value={query} onChange={e=>setQuery(e.target.value)}/>
+            {query && <Button variant="outline" size="sm" onClick={()=>setQuery("")}>Show all roles</Button>}
+            {editing && <span className="text-sm">Unsaved roles · {Array.from(changedRoles).join(", ") || "None"}</span>}
+          </div>
+          {!visibleRoles.length ? <p>No matching roles.</p> : <div className="max-h-[65vh] overflow-auto rounded-xl border border-slate-200" tabIndex={0} role="region" aria-label="Role permissions">
+            <table className="w-full border-separate border-spacing-0 text-sm">
+              <thead><tr>
+                <th scope="col" className="sticky left-0 top-0 z-30 border-b border-r bg-slate-50 p-3 text-left">Section</th>
+                {visibleRoles.map(role=><th scope="col" key={role.code} className="sticky top-0 z-20 min-w-36 border-b bg-slate-50 p-3">
+                  <div className="mx-auto max-w-52 [overflow-wrap:anywhere]">{role.name}
+                    <div className="mt-1 font-mono text-[10px] font-normal text-slate-500">{role.code}</div>
+                  </div>
+                </th>)}
+              </tr></thead>
+              <tbody>{sections.map(s=><tr key={s.label}>
+                <th scope="row" className="sticky left-0 z-10 w-24 min-w-24 border-b border-r bg-white p-2 text-left text-xs font-semibold sm:w-56 sm:min-w-52 sm:p-3 sm:text-sm">
+                  {s.label}
+                  <div className="mt-1 hidden text-xs font-normal text-slate-500 sm:block">{s.detail}</div>
+                </th>
+                {visibleRoles.map(({code,name})=>{
+                  const fixed=code==="ADMIN" && ["hrm_team_approvals","hrm_admin_payroll"].includes(s.keys[0]);
+                  const label=fixed?"Included with Admin":currentChoice(s,s.keys.map(moduleKey=>{
+                    const id=code+":"+moduleKey;
+                    return {moduleKey,...(draftCells[id]??cellLookup.get(id)??{accessLevel:"NONE",scope:"OWN"})};
+                  }));
+                  const index=s.options.findIndex(o=>o.label===label);
+                  const changed=s.keys.some(key=>draftCells[code+":"+key]);
+                  return <td key={code} className={"border-b px-2 py-3 text-center "+(changed?"bg-amber-50":"")}>
+                    {editing&&!fixed?<Select className="w-32 min-w-0 px-1 text-xs sm:w-52 sm:px-2 sm:text-sm" aria-label={name+" · "+s.label} disabled={saving} value={index} onChange={e=>{
+                      const grants=s.options[Number(e.target.value)].grants;
+                      setDraftCells(old=>{
+                        const next={...old};
+                        s.keys.forEach((key,i)=>{
+                          const id=code+":"+key, orig=cellLookup.get(id);
+                          if(orig?.accessLevel===grants[i].accessLevel && orig.scope===grants[i].scope) delete next[id];
+                          else next[id]=grants[i];
+                        });
+                        return next;
+                      });
+                    }}>
+                      {index<0&&<option value="-1" disabled>{label}</option>}
+                      {s.options.map((o,i)=><option key={o.label} value={i}>{o.label}</option>)}
+                    </Select>:<span className={"inline-block rounded-lg px-2 py-1 text-xs font-semibold "+(
+                      label==="No access"?"bg-slate-100 text-slate-500":label.startsWith("View")?"bg-amber-50 text-amber-800":
+                      fixed||label==="Full access"?"bg-emerald-50 text-emerald-700":"bg-indigo-50 text-indigo-700"
+                    )}>{label}</span>}
+                  </td>;
+                })}
+              </tr>)}</tbody>
+            </table>
+          </div>}
+            {editing && <div className="mt-3 space-y-3 rounded-xl bg-slate-50 p-4">
+              <label className="block text-sm font-medium">Reason for changing access
+                <Input className="mt-2" value={reason} onChange={e=>setReason(e.target.value)} placeholder="Explain the change for the audit log" />
+              </label>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="outline" disabled={saving} onClick={reset}>Cancel</Button>
+                <Button variant="accent" disabled={saving || !Object.keys(draftCells).length || reason.trim().length<3} onClick={saveMatrixChanges}>
+                  Save Changes
+                </Button>
+              </div>
+            </div>}
         </CardContent>
       </Card>
 
-      {/* Guardrail & Session Policy Controls */}
+      <details className="rounded-xl border border-slate-200 p-4"><summary className="cursor-pointer font-medium">Sign-in and quotation limits</summary>
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 text-amber-600" />
-            Security, Discount Limit &amp; CRM Scope Settings
+            Security policy
           </CardTitle>
           <CardDescription>
-            Controls login lockout thresholds, session idle timeout, Sales Head quotation discount limit, and Sales Head CRM visibility scope.
+            Controls login lockout thresholds, session idle timeout, and the Sales Head quotation discount limit.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="space-y-1">
               <Label className="text-xs">Sales Head Max Discount (%)</Label>
               <Input
@@ -443,19 +360,7 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
                 }
               />
             </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Sales Head CRM Scope</Label>
-              <Select
-                disabled={!canEdit}
-                value={policy.salesHeadCrmScope}
-                onChange={(e) =>
-                  setPolicy({ ...policy, salesHeadCrmScope: e.target.value as "ALL" | "TEAM" })
-                }
-              >
-                <option value="ALL">Company-wide (ALL)</option>
-                <option value="TEAM">Sales Team Only (TEAM)</option>
-              </Select>
-            </div>
+
             <div className="space-y-1">
               <Label className="text-xs">Session Timeout (Minutes)</Label>
               <Input
@@ -501,25 +406,27 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
       </Card>
 
       {/* Permission Change History */}
+      </details>
+      <details className="rounded-xl border border-slate-200 p-4"><summary className="cursor-pointer font-medium">Access history</summary>
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <History className="h-4 w-4 text-slate-500" />
-            Permission Matrix Change History
+            Access history
           </CardTitle>
         </CardHeader>
         <CardContent>
           {history.length === 0 ? (
             <p className="text-xs text-slate-500 py-4 text-center">
-              No permission matrix edits recorded yet.
+              No role access edits recorded yet.
             </p>
           ) : (
-            <Table>
+            <Table className="phone-records">
               <TableHeader>
                 <TableRow>
                   <TableHead>When</TableHead>
                   <TableHead>Role</TableHead>
-                  <TableHead>Module</TableHead>
+                  <TableHead>Section</TableHead>
                   <TableHead>Change</TableHead>
                   <TableHead>Reason</TableHead>
                   <TableHead>Changed By</TableHead>
@@ -528,17 +435,17 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
               <TableBody>
                 {history.map((h) => (
                   <TableRow key={h.id}>
-                    <TableCell className="text-xs text-slate-500 whitespace-nowrap">
+                    <TableCell data-label="When" className="text-xs text-slate-500 whitespace-nowrap">
                       {formatDateTimeIN(h.changedAt)}
                     </TableCell>
-                    <TableCell className="text-xs font-mono font-semibold">{h.roleCode}</TableCell>
-                    <TableCell className="text-xs">{h.moduleLabel}</TableCell>
-                    <TableCell className="text-xs">
+                    <TableCell data-label="Role" className="text-xs font-mono font-semibold">{h.roleCode}</TableCell>
+                    <TableCell data-label="Section" className="text-xs">{h.moduleLabel}</TableCell>
+                    <TableCell data-label="Change" className="text-xs">
                       {h.previousLevel ?? "NONE"} ({h.previousScope ?? "—"}) &rarr;{" "}
                       <strong>{h.nextLevel}</strong> ({h.nextScope})
                     </TableCell>
-                    <TableCell className="text-xs text-slate-600">{h.reason}</TableCell>
-                    <TableCell className="text-xs text-slate-500">
+                    <TableCell data-label="Reason" className="text-xs text-slate-600">{h.reason}</TableCell>
+                    <TableCell data-label="Changed By" className="text-xs text-slate-500">
                       {h.changedBy?.name ?? "Admin"}
                     </TableCell>
                   </TableRow>
@@ -550,12 +457,13 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
       </Card>
 
       {/* Add Custom Role Dialog */}
+      </details>
       <Dialog open={roleDialogOpen} onOpenChange={setRoleDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add Extensible Portal Role</DialogTitle>
+            <DialogTitle>Add role</DialogTitle>
             <DialogDescription>
-              Add a new role such as Accountant without schema changes. Cells can then be toggled directly in the Permission Matrix.
+              Copy permissions from an existing role. You can edit them independently.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={createCustomRole} className="space-y-3">
@@ -579,28 +487,26 @@ export function PermissionMatrixPanel({ canEdit }: { canEdit: boolean }) {
                 />
               </div>
               <div className="space-y-1">
-                <Label>Synced HRM Role</Label>
+                <Label>HRM role</Label>
                 <Select
                   value={newRole.defaultHrmRole}
                   onChange={(e) =>
                     setNewRole({ ...newRole, defaultHrmRole: e.target.value as HrmRole })
                   }
                 >
-                  <option value="EMPLOYEE">EMPLOYEE</option>
-                  <option value="ACCOUNTANT">ACCOUNTANT</option>
-                  <option value="MANAGER">MANAGER (Head)</option>
-                  <option value="HR_ADMIN">HR_ADMIN</option>
+                  <option value="EMPLOYEE">Employee</option>
+                  <option value="MANAGER">Section head</option>
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label>Copy Initial Cells From</Label>
+                <Label>Copy access from</Label>
                 <Select
                   value={newRole.cloneFromRoleCode}
                   onChange={(e) =>
                     setNewRole({ ...newRole, cloneFromRoleCode: e.target.value })
                   }
                 >
-                  {roles.map((r) => (
+                  {roles.filter(r=>r.code!=="ADMIN").map((r) => (
                     <option key={r.code} value={r.code}>
                       {r.name}
                     </option>

@@ -374,7 +374,7 @@ export function BalancesSubtab({
 
       <Card>
         <CardContent className="p-0 overflow-x-auto">
-          <Table>
+          <Table className="phone-records">
             <TableHeader>
               <TableRow>
                 <TableHead>Employee</TableHead>
@@ -390,14 +390,14 @@ export function BalancesSubtab({
             <TableBody>
               {groupedEmployees.map((emp) => (
                 <TableRow key={emp.employeeId}>
-                  <TableCell>
+                  <TableCell data-label="Employee">
                     <p className="font-semibold text-slate-900">{emp.fullName}</p>
                     <p className="text-[11px] text-slate-500">
                       {emp.empCode} &bull; {emp.designation}
                     </p>
                   </TableCell>
-                  <TableCell className="text-xs text-slate-600">{emp.departmentName}</TableCell>
-                  <TableCell className="text-xs">
+                  <TableCell data-label="Department" className="text-xs text-slate-600">{emp.departmentName}</TableCell>
+                  <TableCell data-label="Total Taken" className="text-xs">
                     <span className="font-bold text-slate-900">{emp.totalTaken}d</span>
                     {emp.totalPending > 0 && (
                       <span className="ml-1 text-[11px] text-amber-700 font-medium">
@@ -408,7 +408,7 @@ export function BalancesSubtab({
                   {paidPolicies.map((p) => {
                     const b = emp.balances[p.code];
                     return (
-                      <TableCell key={p.id} className="text-xs">
+                      <TableCell data-label={p.code} key={p.id} className="text-xs">
                         {b ? (
                           <div>
                             <span className="font-bold text-slate-900">{b.used}d</span>{" "}
@@ -422,10 +422,10 @@ export function BalancesSubtab({
                       </TableCell>
                     );
                   })}
-                  <TableCell className="text-xs font-medium text-rose-700">
+                  <TableCell data-label="UNPAID (LOP)" className="text-xs font-medium text-rose-700">
                     {emp.balances.UNPAID?.used ?? 0}d
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label="Ledger">
                     <Button
                       type="button"
                       variant="outline"
@@ -662,7 +662,7 @@ export function PoliciesSubtab({
           </Button>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
-          <Table>
+          <Table className="phone-records">
             <TableHeader>
               <TableRow>
                 <TableHead>Leave Type</TableHead>
@@ -675,7 +675,7 @@ export function PoliciesSubtab({
             <TableBody>
               {workspace.policies.map((p) => (
                 <TableRow key={p.id}>
-                  <TableCell>
+                  <TableCell data-label="Leave Type">
                     <div className="flex items-center gap-2">
                       <span
                         className="h-3 w-3 rounded-full shrink-0"
@@ -697,7 +697,7 @@ export function PoliciesSubtab({
                       </div>
                     </div>
                   </TableCell>
-                  <TableCell className="text-xs">
+                  <TableCell data-label="Monthly Quota" className="text-xs">
                     <p className="font-semibold">
                       {p.isPaid ? `${Math.round(p.accrualPerMonth)}d / mo` : "Unlimited (LOP)"}
                     </p>
@@ -705,7 +705,7 @@ export function PoliciesSubtab({
                       {p.isPaid ? "MONTHLY • Whole Days" : "Salary Cut per Day"}
                     </p>
                   </TableCell>
-                  <TableCell className="text-xs space-x-1">
+                  <TableCell data-label="Policy Rules" className="text-xs space-x-1">
                     {(p.requiresDocument || p.documentRequiredAfterDays > 0) ? (
                       <Badge variant="outline">
                         Doc {p.documentRequiredAfterDays > 0 ? `>${Math.round(p.documentRequiredAfterDays)}d` : "Req"}
@@ -716,8 +716,8 @@ export function PoliciesSubtab({
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell className="text-xs">{formatDateIN(p.effectiveFrom)}</TableCell>
-                  <TableCell>
+                  <TableCell data-label="Effective" className="text-xs">{formatDateIN(p.effectiveFrom)}</TableCell>
+                  <TableCell data-label="Actions">
                     <div className="flex items-center gap-1.5">
                       <Button
                         type="button"

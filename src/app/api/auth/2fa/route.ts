@@ -27,7 +27,7 @@ const postSchema = z.discriminatedUnion("action", [
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  if (user.roleCode !== "ADMIN") {
+  if (user.roleCode !== "ADMIN" || user.company!==user.home) {
     return NextResponse.json({ error: "Forbidden: 2FA is optional for Admins only" }, { status: 403 });
   }
   return NextResponse.json({ enabled: user.twoFactorEnabled });
@@ -36,7 +36,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  if (user.roleCode !== "ADMIN") {
+  if (user.roleCode !== "ADMIN" || user.company!==user.home) {
     return NextResponse.json({ error: "Forbidden: 2FA is optional for Admins only" }, { status: 403 });
   }
 

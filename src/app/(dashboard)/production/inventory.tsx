@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Boxes, Factory, History, PackageOpen, Plus, Search, Download } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,8 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/compone
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { movementNames, type MovementKind } from "@/modules/production/permissions";
+import { Setup } from "./setup";
+import { stages,requiredQty,type Stage,type Approval } from "@/modules/production/formula";
 import type { StockSnapshot } from "@/modules/production/stock";
 
 type Row = StockSnapshot["rows"][number];
@@ -21,6 +24,7 @@ function status(row: Row) {
 }
 function available(row: Row, kinds: MovementKind[]) {
   return kinds.filter(k => {
+    if (k === "PRODUCED") return row.active && row.stage!=="RAW" && !!row.formula;
     if (k === "RECOUNT") return row.active && !!row.updated;
     if (k === "OPENING") return row.active && !row.updated;
     if (k === "DISPATCHED" || k === "DAMAGED") return Number(row.amount) > 0;
@@ -56,7 +60,7 @@ function downloadStock(rows: Row[]) {
 
 const hints: Record<MovementKind,string> = {
   OPENING:"Enter the starting count, including zero if the shelf is empty.",
-  PRODUCED:"Add finished goods made today.",
+  PRODUCED:"Review materials and approve their deduction before adding this batch.",
   RECEIVED:"Add stock received from outside production.",
   DISPATCHED:"Subtract goods sent out.",
   DAMAGED:"Subtract goods lost or damaged.",
@@ -64,11 +68,16 @@ const hints: Record<MovementKind,string> = {
 };
 
 export function Inventory({ initial, kinds }: { initial: StockSnapshot; kinds: MovementKind[] }) {
+  const requested=useSearchParams().get("stage");
+  const stage:Stage=requested==="RAW"||requested==="SEMI"?requested:"FINISHED";
+  const [setup,setSetup]=useState<{output?:Row}>();
+  const [review,setReview]=useState<{approval:Approval;note:string}>();
   const [data, setData] = useState(initial);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All stock");
   const [historyId, setHistoryId] = useState("");
   const [form, setForm] = useState<{variantId:string; kind:MovementKind; requestId:string; expected:string}>();
+  const [noteText,setNoteText]=useState("");
   const [amount,setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -94,7 +103,7 @@ export function Inventory({ initial, kinds }: { initial: StockSnapshot; kinds: M
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [load]);
 
-  const rows = data.rows;
+  const rows = data.rows.filter(r=>r.stage===stage);
   const editable = rows.filter(r => available(r, kinds).length);
   const selected = rows.find(r => r.id === form?.variantId);
   const query = search.trim().toLowerCase();
@@ -117,41 +126,65 @@ export function Inventory({ initial, kinds }: { initial: StockSnapshot; kinds: M
     { name:"Not counted", value:rows.filter(r => !r.updated).length, icon:History, color:"bg-amber-50 text-amber-700" },
   ];
   function open(row: Row) {
+    setReview(undefined);setNoteText("");
     setError("");
     const options = available(row, kinds);
     setAmount("");
-    setForm({ variantId:row.id, kind:options.includes("OPENING") ? "OPENING" : options[0],
+    setForm({ variantId:row.id, kind:options.includes("PRODUCED") ? "PRODUCED" : options.includes("OPENING") ? "OPENING" : options[0],
       expected:row.amount, requestId:requestKey() });
   }
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!form || busy || changed) return;
-    const values = new FormData(event.currentTarget);
+    const note=review?.note??noteText;
+    if(form.kind==="PRODUCED"&&!review){
+      if(!selected?.formula||!/^\d{1,11}(\.\d{1,3})?$/.test(amount)){
+        setError("Enter a positive batch quantity with up to 3 decimal places.");return;
+      }
+      const formula=selected.formula;
+      const inputs=formula.inputs.map(i=>({id:i.id,qty:requiredQty(i.qty,amount,formula.yieldQty),
+        balance:data.rows.find(r=>r.id===i.id)?.amount??"0"}));
+      setError("");
+      setReview({note,approval:{version:formula.version,inputs}});
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const res = await fetch("/api/production", { method:"POST", headers:{ "Content-Type":"application/json" },
-        body:JSON.stringify({ ...form, quantity:values.get("quantity"), note:values.get("note") }) });
+        body:JSON.stringify({ ...form, quantity:amount, note, approval:review?.approval }) });
       const result = await res.json().catch(() => null);
       if (!res.ok || !result?.saved) {
         setError(result?.error || "Could not save the stock movement. Check your permissions.");
         return;
       }
       toast.success("Stock updated · " + selected?.sku, {id:"stock-saved",duration:2300});
-      setForm(undefined);
+      setReview(undefined);setForm(undefined);
     } catch { setError("Save not confirmed. Retry this entry to check it without recording it twice."); }
     finally { setBusy(false); await load(); }
   }
 
+  const deductions=review?.approval.inputs.map(i=>({...i,item:data.rows.find(r=>r.id===i.id)}))??[];
+  const outdated=review&&(selected?.formula?.version!==review.approval.version||deductions.some(i=>i.item?.amount!==i.balance||!i.item.active));
+  const short=deductions.some(i=>Number(i.qty)>Number(i.balance)||Number(i.qty)>=1e11);
   return <div className="space-y-5">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="text-2xl font-bold tracking-tight">Production</h1>
-        <p className="mt-1 text-sm text-slate-500">Finished goods by pack size · IST</p></div>
+      <div><h1 className="text-2xl font-bold tracking-tight">Manufacturing</h1>
+        <p className="mt-1 text-sm text-slate-500">Stock, formulas and production · IST</p></div>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" disabled={!shown.length || stale} onClick={()=>downloadStock(shown)}><Download className="size-4"/>Download CSV</Button>
+        {kinds.includes("OPENING")&&<Button variant="outline" onClick={()=>setSetup({})}>Add item</Button>}
         {first && <Button onClick={() => open(first)}><Plus className="size-4"/>Record stock</Button>}
       </div>
     </header>
+    <nav aria-label="Manufacturing stages" className="flex flex-wrap gap-2">
+      {(Object.keys(stages) as Stage[]).map(key=><Button key={key} variant={stage===key?"accent":"outline"} aria-pressed={stage===key}
+        onClick={()=>{if(stage!==key)window.history.pushState(null,"","/production?stage="+key);setSearch("");setFilter("All stock");setHistoryId("")}}>
+        {stages[key]} · {data.rows.filter(r=>r.stage===key).length}
+      </Button>)}
+    </nav>
+    {stage!=="RAW"&&kinds.includes("PRODUCED")&&<p className="text-sm text-slate-500">Set a formula for each item, then select Record → Production to review material deductions.</p>}
+    {setup&&<Setup stage={stage} output={setup.output} rows={data.rows} reload={load} close={()=>setSetup(undefined)}/>}
     {stale && <button role="alert" className="text-sm text-red-700" onClick={load}>Stock may be out of date. Retry</button>}
     <div className="joy-metrics joy-stock grid grid-cols-2 gap-3 lg:grid-cols-4">
       {cards.map(({ name, value, icon:Icon, color }, index) =>
@@ -184,49 +217,63 @@ export function Inventory({ initial, kinds }: { initial: StockSnapshot; kinds: M
           <td data-label="Sent today" className="whitespace-nowrap px-4 text-right tabular-nums">{quantity(row.dispatched)} {row.unit}</td>
           <td data-label="On hand" className="whitespace-nowrap px-4 text-right font-semibold tabular-nums">{row.updated ? quantity(row.amount) + " " + row.unit : "—"}</td>
           <td className={"whitespace-nowrap px-4 text-xs font-medium " + (!row.updated ? "text-slate-500" : Number(row.amount) ? "text-emerald-700" : "text-rose-700")}>{status(row)}</td>
-          {!!kinds.length && <td className="whitespace-nowrap px-4 text-right">
+          {!!kinds.length && <td className="px-4 text-right">
             {row.updated && <Button variant="ghost" size="icon" aria-label={"History for " + row.sku} onClick={() => {
               setHistoryId(row.id); history.current?.scrollIntoView({ behavior:"smooth" });
             }}><History className="size-4"/></Button>}
+            {row.active&&stage!=="RAW"&&kinds.includes("PRODUCED")&&<Button size="sm" variant="ghost" onClick={()=>setSetup({output:row})}>{row.formula?"Edit formula":"+ Formula"}</Button>}
             {!!available(row,kinds).length && <Button size="sm" variant="outline" onClick={() => open(row)}>Record</Button>}
           </td>}
         </tr>)}</tbody>
       </table></div>
-      {!shown.length && <p className="p-6 text-center text-sm text-slate-500">{rows.length ? "No matching products. Try another search or clear the filters." : "No products available. Add a product and pack to the catalogue first."}</p>}
+      {!shown.length && <p className="p-6 text-center text-sm text-slate-500">{rows.length ? "No matching products. Try another search or clear the filters." : "No items in this stage yet."}</p>}
     </section>
     {!!kinds.length && <section ref={history} className="scroll-mt-20 rounded-xl border bg-white p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-semibold">Recent movements <span className="text-xs font-normal text-slate-500">Latest 50 · IST</span></h2>
         <Select aria-label="Movement history" className="sm:w-80" value={historyId} onChange={e => setHistoryId(e.target.value)}>
-          <option value="">All products</option>{rows.map(r => <option key={r.id} value={r.id}>{r.sku} · {r.name}</option>)}
+          <option value="">All stages</option>{data.rows.map(r => <option key={r.id} value={r.id}>{r.sku} · {r.name}</option>)}
         </Select>
       </div>
       {!data.movements.some(m => !historyId || m.variantId === historyId) && <p className="text-sm text-slate-500">No movements recorded.</p>}
       <div className="divide-y divide-slate-200">{data.movements.filter(m => !historyId || m.variantId === historyId).map(m => {
-        const r = rows.find(v => v.id === m.variantId);
+        const r = data.rows.find(v => v.id === m.variantId);
         return <div key={m.id} className="flex items-center justify-between gap-3 py-3 text-sm">
-          <div className="min-w-0"><p className="font-medium">{r?.name} · {r?.pack} · {movementNames[m.kind]}</p>
+          <div className="min-w-0"><p className="font-medium">{r?.name} · {r?.pack} · {m.kind==="CONSUMED"?"Used in production":movementNames[m.kind]}</p>
             <p className="text-xs text-slate-500">{r?.sku} · {date(m.date)} · {m.actor}</p><p className="break-words">{m.note}</p></div>
           <strong className={"whitespace-nowrap " + (Number(m.delta)===0 ? "text-slate-500" : Number(m.delta)>0 ? "text-emerald-700" : "text-rose-700")}>
             {Number(m.delta)>0 ? "+" : ""}{quantity(m.delta)} {r?.unit}</strong></div>;
       })}</div>
     </section>}
-    <Dialog open={!!form} onOpenChange={value => { if (!value && !busy) setForm(undefined); }}>
+    <Dialog open={!!form} onOpenChange={value => { if (!value && !busy) {setForm(undefined);setReview(undefined)} }}>
       <DialogContent>
-        <DialogTitle>Record stock</DialogTitle>
-        <DialogDescription>Choose the pack and what happened. The stock balance updates when you save.</DialogDescription>
+        <DialogTitle>{review?"Approve material deductions?":"Record stock"}</DialogTitle>
+        <DialogDescription>{review?"Approval deducts the materials below and adds the output in one step.":"Choose the item and what happened."}</DialogDescription>
         {changed && <div role="alert" className="space-y-3 text-sm">
           <p>Stock changed while the form was open. Review the latest balance before entering a quantity.</p>
           <Button onClick={()=>selected && available(selected,kinds).length ? open(selected) : setForm(undefined)}>Review stock</Button>
         </div>}
-        {!changed && selected && form && <form key={form.variantId} className="space-y-4 text-sm" onSubmit={submit}>
+        {!changed && review && selected && <form onSubmit={submit} className="min-w-0 space-y-4 text-sm [overflow-wrap:anywhere]">
+          <p className="font-semibold">{selected.name} · {selected.sku} · +{amount} {selected.unit}</p>
+          {deductions.map(i=><div key={i.id} className="rounded-xl border border-slate-200 p-3">
+            <div className="flex flex-wrap justify-between gap-2"><strong>{i.item?.name} · {i.item?.sku}</strong>
+            <strong className="text-red-600">−{i.qty} {i.item?.unit}</strong></div>
+            <p className="mt-1">On hand {i.balance} → {Number(i.qty)>Number(i.balance)?"Insufficient stock":quantity(String(Number(i.balance)-Number(i.qty)))} {i.item?.unit}</p>
+          </div>)}
+          {(outdated||short||error)&&<p role="alert" className="text-red-600">{outdated?"Stock or formula changed. Review again.":short?"Insufficient stock or batch too large.":error}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" disabled={busy} onClick={()=>{setReview(undefined);setError("")}}>Back</Button>
+            <Button disabled={busy||short||outdated}>{busy?"Saving…":"Approve & record"}</Button>
+          </div>
+        </form>}
+        {!changed && !review && selected && form && <form key={form.variantId} className="space-y-4 text-sm" onSubmit={submit}>
           <label className="block">Product and pack
             <Select value={form.variantId} disabled={busy} onChange={e => open(rows.find(r => r.id === e.target.value)!)}>
               {editable.map(r => <option key={r.id} value={r.id}>{r.name} · {r.pack} · {r.sku}</option>)}
             </Select></label>
           <label className="block">What happened?
             <Select value={form.kind} disabled={busy} onChange={e => {
-              setAmount(""); setError(""); setForm({...form, kind:e.target.value as MovementKind,requestId:requestKey()});
+              setAmount(""); setNoteText(""); setError(""); setForm({...form, kind:e.target.value as MovementKind,requestId:requestKey()});
             }}>
               {available(selected,kinds).map(k => <option key={k} value={k}>{movementNames[k]}</option>)}
             </Select></label>
@@ -240,9 +287,9 @@ export function Inventory({ initial, kinds }: { initial: StockSnapshot; kinds: M
             <div data-tone={result<0 ? "honey" : "mint"}>After saving<strong>{!amount ? "—" : result<0 ? "Not enough stock" : quantity(String(result))+" "+selected.unit}</strong></div>
           </div>
           <label className="block">{form.kind === "RECOUNT" ? "Reason for correction" : "Note (optional)"}
-            <Input key={form.kind} required={form.kind === "RECOUNT"} name="note" maxLength={240} placeholder="Batch, dispatch reference or reason" disabled={busy}/></label>
+            <Input key={form.kind} required={form.kind === "RECOUNT"} name="note" value={noteText} onChange={e=>setNoteText(e.target.value)} maxLength={240} placeholder="Batch, dispatch reference or reason" disabled={busy}/></label>
           {error && <p role="alert" className="text-red-700">{error}</p>}
-          <Button className="w-full" disabled={busy || result < 0 || !amount}>{busy ? "Saving…" : "Save stock"}</Button>
+          <Button className="w-full" disabled={busy || result < 0 || !amount}>{busy ? "Saving…" : form.kind==="PRODUCED"?"Review deductions":"Save stock"}</Button>
         </form>}
       </DialogContent>
     </Dialog>

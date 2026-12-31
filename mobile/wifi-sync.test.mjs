@@ -2,8 +2,8 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { addresses, phoneHandler } from "./wifi-sync.mjs";
-import { newAdminPairing, newPairing } from "./internet-sync.mjs";
+import { addresses, phoneHandler, newWifiAdminPairing } from "./wifi-sync.mjs";
+import { checkInternet, newAdminPairing, newPairing } from "./internet-sync.mjs";
 
 test("internet pairing expires, is single-use and never permits the Wi-Fi admin code", async t => {
   const server = createServer();
@@ -14,7 +14,7 @@ test("internet pairing expires, is single-use and never permits the Wi-Fi admin 
   const origin = "https://" + host;
   const pairing = newPairing();
   assert.match(pairing.code, /^\d{10}$/);
-  server.on("request", phoneHandler(origin, null, 3000, "733154", pairing));
+  server.on("request", phoneHandler(origin, null, 3000, { code:"733154", used:false, until:Date.now()+60000 }, pairing));
   const pair = code => fetch("http://" + host + "/pair", { method: "POST",
     headers: { origin }, body: new URLSearchParams({ code }), redirect: "manual" });
   assert.equal((await pair("733154")).headers.has("set-cookie"), false);
@@ -52,10 +52,11 @@ test("internet admin requires an independent PC-issued code and replaces the pre
   assert.equal(await (await role(employee)).text(), "employee");
   assert.equal(await (await role(admin)).text(), "admin");
   for (const path of ["/dashboard", "/crm?tab=leads", "/production", "/hrm", "/account", "/settings",
-      "/api/dashboard/version", "/api/crm/leads", "/api/settings/users", "/api/production", "/api/audit-logs"]) {
+      "/api/companies", "/api/commissions", "/statement", "/api/statement", "/api/dashboard/version", "/api/crm/leads", "/api/settings/users", "/api/production", "/api/audit-logs"]) {
     assert.equal((await get(path, { headers: { cookie: employee, "x-joyous-pair": "admin" } })).status, 403);
     assert.equal(await (await get(path, { headers: { cookie: admin } })).text(), "admin");
   }
+  assert.equal(await (await get("/api/hrm/my-pay", {headers:{cookie:employee}})).text(), "employee");
   const home = await get("/", { headers: { cookie: admin }, redirect: "manual" });
   assert.equal(home.headers.get("location"), "/dashboard");
   assert.equal((await get("/api/settings/phone-sync", { headers: { cookie: admin } })).status, 403);
@@ -100,7 +101,11 @@ test("pairing gates employee endpoints and never forwards the pairing cookie", a
   const get = (path, options) => fetch("http://127.0.0.1:" + port + path, options);
   const pair = code => get("/pair", { method: "POST", headers: { origin },
     redirect: "manual", body: new URLSearchParams({ code }) });
-  proxy.on("request", phoneHandler(origin, "123456", backend, "731684"));
+  const ticket = newWifiAdminPairing("123456");
+  assert.match(ticket.code, /^\d{6}$/);
+  assert.notEqual(ticket.code, "123456");
+  assert.ok(ticket.until > Date.now() && ticket.until <= Date.now()+300000);
+  proxy.on("request", phoneHandler(origin, "123456", backend, ticket));
   assert.match(await (await get("/employee")).text(), /Pairing code/);
   assert.equal((await get("/api/notifications")).status, 403);
   assert.match(await (await pair("000000")).text(), /Incorrect/);
@@ -114,7 +119,13 @@ test("pairing gates employee endpoints and never forwards the pairing cookie", a
   assert.equal(await (await get("/api/notifications", options)).text(), "session=demo");
   const reply = await get("/employee", { ...options, redirect: "manual" });
   assert.equal(reply.headers.get("x-test-pair"), "employee");
-  const admin = await pair("731684");
+  ticket.until = Date.now()-1;
+  const expiredCode = ticket.code;
+  assert.equal((await pair(expiredCode)).headers.has("set-cookie"), false);
+  Object.assign(ticket, newWifiAdminPairing("123456", expiredCode));
+  assert.notEqual(ticket.code, expiredCode);
+  const admin = await pair(ticket.code);
+  assert.equal((await pair(ticket.code)).headers.has("set-cookie"), false);
   const adminHeaders = { cookie: admin.headers.get("set-cookie").split(";")[0] };
   const freshPair = await get("/pair", { method: "POST", redirect: "manual",
     headers: { origin, cookie: "__Secure-authjs.session-token.0=old" },
@@ -124,10 +135,47 @@ test("pairing gates employee endpoints and never forwards the pairing cookie", a
   assert.equal((await get("/api/settings/phone-sync", { headers: adminHeaders })).status, 403);
   assert.equal(reply.headers.get("location"), origin + "/login?callbackUrl=/employee");
   assert.match(reply.headers.get("set-cookie"), /; Secure/);
+  Object.assign(ticket, newWifiAdminPairing("123456", ticket.code));
+  assert.equal((await pair(ticket.code)).status,303);
+  assert.equal((await get("/login", {headers:adminHeaders})).status,403);
+  assert.equal((await get("/login", options)).headers.get("x-test-pair"),"employee");
   proxy.removeAllListeners("request");
   proxy.on("request", phoneHandler(origin, "654321", backend));
   assert.equal((await get("/login", { headers: adminHeaders })).status, 403);
   assert.equal((await get("/api/notifications", options)).status, 403);
   for (let i = 0; i < 10; i++) await (await pair("000000")).text();
   assert.match(await (await pair("654321")).text(), /Too many attempts/);
+});
+
+test("a registered link needs public DNS and a healthy response from this exact PC", async () => {
+  const url = "https://sync.example";
+  const unavailable = async () => { throw new Error("request failed", { cause: { code: "ENOTFOUND" } }); };
+  assert.equal(await checkInternet(url, "pc", unavailable), "dns");
+  const response = (marker, db = "connected") => async (path, options) => {
+    assert.equal(path, url + "/api/health");
+    assert.equal(options.redirect, "manual");
+    return Response.json({status:"ok",db}, {headers: {"x-joyous-instance":marker}});
+  };
+  assert.equal(await checkInternet(url, "pc", response("other")), "unavailable");
+  assert.equal(await checkInternet(url, "pc", response("pc","offline")), "unavailable");
+  assert.equal(await checkInternet(url, "pc", response("pc")), "ready");
+  assert.equal(await checkInternet(url, "pc", async () => new Response("Offline", {status:503})), "unavailable");
+});
+
+test("public health probe confirms the pairing proxy without exposing pairing codes", async t => {
+  const backend = createServer((req,res) => res.end(JSON.stringify({db:"connected"})));
+  const server = createServer();
+  for (const listener of [backend,server]) {
+    listener.listen(0,"127.0.0.1");
+    await once(listener,"listening");
+    t.onTestFinished(()=>{listener.close();listener.closeAllConnections()});
+  }
+  const host = "127.0.0.1:" + server.address().port;
+  const pairing = {...newPairing(), marker:"session-test"};
+  server.on("request",phoneHandler("https://" + host,null,backend.address().port,undefined,pairing));
+  const result = await checkInternet("http://" + host, pairing.marker);
+  assert.equal(result,"ready");
+  assert.equal(pairing.used,false);
+  const res = await fetch("http://" + host + "/api/health");
+  assert.deepEqual(await res.json(),{status:"ok",db:"connected"});
 });

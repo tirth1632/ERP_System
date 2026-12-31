@@ -87,7 +87,14 @@ enum FollowUpStatus {
   CANCELLED
 }
 
+enum StockStage {
+  RAW
+  SEMI
+  FINISHED
+}
+
 enum ProductCategory {
+  MANUFACTURING
   TILE_ADHESIVE
   GROUT
   EPOXY
@@ -569,6 +576,8 @@ model Product {
 }
 
 model ProductVariant {
+  stage StockStage @default(FINISHED)
+  formula Json?
   stockMovements StockMovement[]
   id          String   @id @default(cuid())
   productId   String
@@ -2292,4 +2301,68 @@ model HrReportExportJob {
   completedAt   DateTime?
 
   @@index([requestedById, createdAt])
+}
+
+model AccountEntry {
+  id          String   @id
+  kind        String
+  reference   String
+  uniqueRef   String?  @unique
+  party       String
+  bank        String?
+  amount      Decimal  @db.Decimal(14, 2)
+  entryDate   DateTime @db.Date
+  dueDate     DateTime? @db.Date
+  notes       String?
+  createdById String
+  createdAt   DateTime @default(now())
+  voidReason  String?
+  invoiceId   String?
+  invoice     AccountEntry? @relation("Settlement", fields: [invoiceId], references: [id], onDelete: Restrict)
+  payments    AccountEntry[] @relation("Settlement")
+
+  @@index([kind, entryDate])
+  @@index([invoiceId])
+}
+
+model CompanySpace {
+  code String @id
+  name String
+  ready Boolean @default(false)
+  createdAt DateTime @default(now())
+  grants CompanyGrant[]
+}
+
+model CompanyGrant {
+  company String
+  userId String
+  space CompanySpace @relation(fields:[company], references:[code])
+  @@id([company,userId])
+}
+
+model CommissionPerson {
+  id String @id @default(cuid())
+  name String
+  employeeId String? @unique
+  rate Decimal @db.Decimal(5,2)
+  tokenHash String? @unique
+  active Boolean @default(true)
+  entries CommissionEntry[]
+}
+
+model CommissionEntry {
+  id String @id @default(cuid())
+  personId String
+  person CommissionPerson @relation(fields:[personId], references:[id])
+  period String
+  reference String
+  basis Decimal @db.Decimal(14,2)
+  rate Decimal @db.Decimal(5,2)
+  amount Decimal @db.Decimal(12,2)
+  incentiveId String? @unique
+  paidAt DateTime?
+  paymentRef String?
+  createdAt DateTime @default(now())
+  @@unique([personId,reference])
+  @@index([period])
 }

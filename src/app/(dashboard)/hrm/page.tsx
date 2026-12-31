@@ -9,7 +9,7 @@ import { HrmWorkspace } from "@/components/hrm/hrm-workspace";
 export const dynamic = "force-dynamic";
 
 export default async function HrmPage({ searchParams }: {
-  searchParams: Promise<{ tab?: string; subtab?: string; fieldVisitId?: string }>;
+  searchParams: Promise<{ tab?: string; section?: string; subtab?: string; fieldVisitId?: string }>;
 }) {
   const actor = await getHrmActor();
   if (!actor) redirect("/login");
@@ -18,19 +18,20 @@ export default async function HrmPage({ searchParams }: {
     redirect("/forbidden");
   }
 
-  const { tab, subtab, fieldVisitId } = await searchParams;
+  const { tab, section, subtab, fieldVisitId } = await searchParams;
   if (tab === "reports" && (subtab === "PAYROLL_COST" || subtab === "EXPENSES")) {
-    redirect(isAdminRole(actor.user) ? "/account?tab=reports&subtab=" + subtab : "/forbidden");
+    redirect("/hrm?tab=payroll&section=reports&subtab=" + subtab);
   }
-  if (tab === "payroll" || tab === "expenses") {
-    const params = new URLSearchParams({ tab });
+  if (tab === "expenses") {
+    const params = new URLSearchParams({ tab: "payroll", section: "expenses" });
     if (subtab) params.set("subtab", subtab);
     if (fieldVisitId) params.set("fieldVisitId", fieldVisitId);
-    redirect("/account?" + params.toString());
+    redirect("/hrm?" + params.toString());
   }
+  if (tab === "payroll" && section === "reports" && !isAdminRole(actor.user)) redirect("/forbidden");
   const canReport = isManagerOrHr(actor) && hasModuleAccess(actor.user, "hrm_team_reports", "VIEW");
   if (tab === "reports" && !canReport) redirect("/forbidden");
-  const initialTab = isAdminRole(actor.user) && (tab === "tracking" || subtab === "tracking") ? "tracking" : tab && ["attendance", "overtime", "leave", "reports"].includes(tab)
+  const initialTab = isAdminRole(actor.user) && (tab === "tracking" || subtab === "tracking") ? "tracking" : tab && ["attendance", "overtime", "leave", "payroll", "reports"].includes(tab)
     ? tab : "employees";
   const isSuperAdmin = isAdminRole(actor.user);
   const [summary, masters, directory, actorEmp] = await Promise.all([
@@ -48,6 +49,7 @@ export default async function HrmPage({ searchParams }: {
   return (
     <HrmWorkspace
       canReport={canReport}
+      payrollAccess={isSuperAdmin || actor.user.roleCode === "ACCOUNTANT" || hasModuleAccess(actor.user, "hrm_admin_payroll", "VIEW")}
       initialTab={initialTab}
       initialDirectory={directory}
       initialSummary={summary}

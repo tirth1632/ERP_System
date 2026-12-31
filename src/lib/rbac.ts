@@ -4,7 +4,8 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { prisma, primary } from "@/lib/prisma";
+import {companyKey} from "@/lib/company-context";
 import { logAudit } from "@/lib/audit";
 import { verifyViewAsToken, VIEW_AS_COOKIE_NAME } from "@/lib/view-as";
 import {
@@ -21,6 +22,8 @@ import {
 export type Permission = LegacyPermission;
 
 export interface SessionUser {
+  company?:string;
+  home?:string;
   id: string;
   name: string;
   email: string;
@@ -42,20 +45,23 @@ export interface SessionUser {
 }
 
 const MATRIX_CACHE_TTL_MS = 30_000;
-let matrixCache: {
+type MatrixCache = {
   expiresAt: number;
   byRole: Map<string, Record<ModuleKey, MatrixEntry>>;
   roleNames: Map<string, string>;
-} | null = null;
+};
+const matrixCaches=new Map<string,MatrixCache>();
 
 export function invalidatePermissionMatrixCache() {
-  matrixCache = null;
+  matrixCaches.delete(companyKey());
 }
 
 export async function loadPermissionMatrixFromDb(): Promise<{
   byRole: Map<string, Record<ModuleKey, MatrixEntry>>;
   roleNames: Map<string, string>;
 }> {
+  const key=companyKey();
+  let matrixCache=matrixCaches.get(key);
   if (matrixCache && Date.now() < matrixCache.expiresAt) {
     return matrixCache;
   }
@@ -71,8 +77,8 @@ export async function loadPermissionMatrixFromDb(): Promise<{
     Object.entries(SYSTEM_ROLE_LABELS)
   );
   const inactive = new Set(roles.filter(r => !r.isActive).map(r => r.code));
-  for (const key of roleNames.keys()) {
-    if (inactive.has(normalizeRoleCode(undefined, key))) roleNames.delete(key);
+  for (const systemCode of roleNames.keys()) {
+    if (inactive.has(normalizeRoleCode(undefined, systemCode))) roleNames.delete(systemCode);
   }
   for (const r of roles) if (r.isActive) roleNames.set(r.code, r.name);
 
@@ -101,6 +107,7 @@ export async function loadPermissionMatrixFromDb(): Promise<{
     roleNames,
   };
 
+  matrixCaches.set(key,matrixCache);
   return matrixCache;
 }
 
@@ -228,6 +235,24 @@ export const getCurrentUser = cache(async function getCurrentUser(mode?: "passiv
   }
 
   try {
+    const company=companyKey(),home=session.user.home??"main";
+    if(company!==(session.user.company??"main"))return null;
+    let sourceAdmin=false;
+    if(company!==home){
+      if(home!=="main")return null;
+      const userId=session.user.id;
+      const [grant,source]=await Promise.all([
+        primary.companyGrant.findUnique({where:{company_userId:{company,userId}}}),
+        primary.user.findUnique({where:{id:userId},include:{employee:{select:{status:true,exitDate:true}}}})
+      ]);
+      if(!grant||!source?.isActive||source.mustChangePassword||source.sessionVersion!==session.user.homeVersion||
+         (source.lockedUntil&&source.lockedUntil>new Date())||source.employee?.status==="EXITED")return null;
+      sourceAdmin=source.roleCode==="ADMIN";
+      if(!sourceAdmin){
+        const crm=await primary.modulePermission.findFirst({where:{roleCode:source.roleCode,moduleKey:"crm",role:{isActive:true}}});
+        if(!crm||!["EDIT","FULL"].includes(crm.accessLevel))return null;
+      }
+    }
     const [dbUser, profileSettings] = await Promise.all([
       prisma.user.findUnique({
         where: { id: session.user.id },
@@ -263,6 +288,7 @@ export const getCurrentUser = cache(async function getCurrentUser(mode?: "passiv
     ]);
 
     if (!dbUser || !dbUser.isActive) return null;
+    if(company!==home&&!sourceAdmin&&dbUser.roleCode==="ADMIN")return null;
 
     // Immediate session invalidation on role change, password reset, deactivation, or logout-all
     if (
@@ -347,8 +373,10 @@ export const getCurrentUser = cache(async function getCurrentUser(mode?: "passiv
       : effectiveRoleCode;
     if (!roleNames.has(finalRoleCode)) return null;
     const matrix = byRole.get(finalRoleCode) ?? getDefaultMatrixForRole(finalRoleCode);
+    if(company!==home&&!sourceAdmin&&!["EDIT","FULL"].includes(matrix.crm.accessLevel))return null;
 
     return {
+      company,home,
       id: previewPayload?.targetUserId ?? dbUser.id,
       name: previewPayload?.targetName ?? dbUser.name,
       email: dbUser.email,

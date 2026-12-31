@@ -58,7 +58,7 @@ import {
   ManageBranchesModal,
   NodeSidePanel,
   SectionAuditModal,
-  SectionFunctionalityModal,
+
 } from "./org-chart-dialogs";
 import {
   DraftMoveChange,
@@ -274,7 +274,6 @@ export function OrgChartWorkspace({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [branchOptionsOpenId, setBranchOptionsOpenId] = useState<string | null>(null);
   const [hoveredHeadBranchId, setHoveredHeadBranchId] = useState<string | null>(null);
-  const [functionalityBranch, setFunctionalityBranch] = useState<OrgBranchDTO | null>(null);
   const [auditBranch, setAuditBranch] = useState<OrgBranchDTO | null>(null);
   const [addTeamBranch, setAddTeamBranch] = useState<OrgBranchDTO | null>(null);
   const [manageBranchesOpen, setManageBranchesOpen] = useState(false);
@@ -1802,17 +1801,6 @@ export function OrgChartWorkspace({
                                   type="button"
                                   onClick={() => {
                                     setBranchOptionsOpenId(null);
-                                    setFunctionalityBranch(branch);
-                                  }}
-                                  className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium hover:bg-slate-50"
-                                >
-                                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                                  Functionality
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setBranchOptionsOpenId(null);
                                     setActingDefaultBranchId(branch.id);
                                     setActingHeadOpen(true);
                                   }}
@@ -2068,14 +2056,6 @@ export function OrgChartWorkspace({
                       onClick={() => setAddTeamBranch(branch)}
                     >
                       Add Team
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs flex-1"
-                      onClick={() => setFunctionalityBranch(branch)}
-                    >
-                      Functionality
                     </Button>
                     <Button size="sm" variant="outline" className="h-7 flex-1 text-xs text-red-700"
                       disabled={draftChanges.length > 0} onClick={() => setDeleteRoleCode(group.roleCode)}>
@@ -2411,12 +2391,7 @@ export function OrgChartWorkspace({
         onDone={() => void loadWorkspace()}
       />
 
-      <SectionFunctionalityModal
-        branch={functionalityBranch}
-        workspace={workspace}
-        onClose={() => setFunctionalityBranch(null)}
-        onDone={() => void loadWorkspace()}
-      />
+
 
       <SectionAuditModal
         branch={auditBranch}

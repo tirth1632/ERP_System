@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import {CompanySpaces} from "./company-spaces";
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Role } from "@prisma/client";
@@ -102,6 +103,7 @@ export function SettingsClient({
   const router = useRouter();
   const [showSchedules, setShowSchedules] = useState(false);
   const [profile, setProfile] = useState<CompanyProfileDTO>(initialProfile);
+  const [savedProfile,setSavedProfile]=useState(initialProfile);
   const requestedTab = searchParams.get("tab") ?? "";
   const activeTab = ["company", "quotes", "users", "permissions", "audit", "hrm-attendance"].includes(requestedTab)
     ? requestedTab : "company";
@@ -132,10 +134,12 @@ export function SettingsClient({
         toast.error(data.error || "Failed to save company settings");
         return;
       }
-      setProfile({
+      const saved = {
         ...data.profile,
         whatsappTemplates: data.profile.whatsappTemplates ?? profile.whatsappTemplates,
-      });
+      };
+      setProfile(saved);
+      setSavedProfile(saved);
       router.refresh();
       toast.success("Settings saved successfully");
     } finally {
@@ -160,6 +164,7 @@ export function SettingsClient({
         return;
       }
       setProfile((p) => ({ ...p, logoUrl: data.logoUrl }));
+      setSavedProfile(p=>({...p,logoUrl:data.logoUrl}));
       router.refresh();
       toast.success("Company logo updated");
     } finally {
@@ -168,7 +173,7 @@ export function SettingsClient({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-unsaved={JSON.stringify(profile)!==JSON.stringify(savedProfile)}>
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Settings</h1>
         <p className="text-sm text-slate-500">
@@ -199,7 +204,8 @@ export function SettingsClient({
         </TabsList>
 
         <TabsContent value="company">
-          <form onSubmit={saveCompany}>
+          <CompanySpaces/>
+          <form data-managed-draft onSubmit={saveCompany}>
             <Card>
               <CardHeader>
                 <CardTitle>Company Profile &amp; GST Registration</CardTitle>
@@ -267,7 +273,7 @@ export function SettingsClient({
                     <Input
                       value={profile.gstin ?? ""}
                       disabled={!canEditSettings}
-                      placeholder="24AUKPP1387P1ZW"
+                      placeholder="15-character GSTIN"
                       onChange={(e) => {
                         const gstin = e.target.value.toUpperCase();
                         const sc = extractStateCodeFromGstin(gstin);
@@ -286,7 +292,7 @@ export function SettingsClient({
                     <Input
                       value={profile.pan ?? ""}
                       disabled={!canEditSettings}
-                      placeholder="AUKPP1387P"
+                      placeholder="10-character PAN"
                       onChange={(e) =>
                         setProfile({ ...profile, pan: e.target.value.toUpperCase() })
                       }
@@ -331,6 +337,7 @@ export function SettingsClient({
                         });
                       }}
                     >
+                      <option value="" disabled>Select state</option>
                       {INDIAN_STATES.map((s) => (
                         <option key={s.code} value={s.code}>
                           {s.code} - {s.name}
@@ -388,7 +395,7 @@ export function SettingsClient({
         </TabsContent>
 
         <TabsContent value="quotes">
-          <form onSubmit={saveCompany}>
+          <form data-managed-draft onSubmit={saveCompany}>
             <Card>
               <CardHeader>
                 <CardTitle>Quotation Number Series &amp; WhatsApp Templates</CardTitle>
@@ -608,7 +615,7 @@ export function SettingsClient({
                       )
                     : initialAuditLogs;
                 return (
-                  <Table>
+                  <Table className="phone-records">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Timestamp</TableHead>
@@ -628,10 +635,10 @@ export function SettingsClient({
                       ) : (
                         filteredLogs.map((log) => (
                           <TableRow key={log.id}>
-                            <TableCell className="text-xs text-slate-500 whitespace-nowrap">
+                            <TableCell data-label="Timestamp" className="text-xs text-slate-500 whitespace-nowrap">
                               {formatDateTimeIN(log.createdAt)}
                             </TableCell>
-                            <TableCell>
+                            <TableCell data-label="Actor">
                               {log.actor ? (
                                 <div>
                                   <p className="text-sm font-medium">{log.actor.name}</p>
@@ -641,7 +648,7 @@ export function SettingsClient({
                                 <span className="text-xs text-slate-400">System / Public API</span>
                               )}
                             </TableCell>
-                            <TableCell>
+                            <TableCell data-label="Action">
                               <Badge
                                 variant={
                                   log.action === "DELETE"
@@ -654,8 +661,8 @@ export function SettingsClient({
                                 {log.action}
                               </Badge>
                             </TableCell>
-                            <TableCell>{log.entityType}</TableCell>
-                            <TableCell className="font-mono text-xs text-slate-500">
+                            <TableCell data-label="Entity">{log.entityType}</TableCell>
+                            <TableCell data-label="Record ID" className="font-mono text-xs text-slate-500">
                               {log.entityId}
                             </TableCell>
                           </TableRow>

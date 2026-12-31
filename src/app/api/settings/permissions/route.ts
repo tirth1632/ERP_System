@@ -5,7 +5,11 @@ import { prisma } from "@/lib/prisma";
 import { invalidatePermissionMatrixCache, requireApiAuth } from "@/lib/rbac";
 import { getDefaultMatrixForRole, MODULE_DEFINITIONS } from "@/lib/rbac-matrix";
 import { ensureRbacMatrixSeeded } from "@/lib/rbac-seed";
+import { sections } from "@/lib/portal-access";
 import { logAudit } from "@/lib/audit";
+
+const labels = new Map<string,string>(sections.flatMap(s=>s.keys.map(k=>[k,s.label] as const)));
+const unavailable = () => NextResponse.json({ error: "Only admins can manage role access." }, {status:403});
 
 export const dynamic = "force-dynamic";
 
@@ -46,9 +50,10 @@ const policySchema = z.object({
 });
 
 export async function GET() {
-  const { error } = await requireApiAuth("settings:read");
+  const { user, error } = await requireApiAuth("settings:read");
   if (error) return error;
 
+  if (user.roleCode !== "ADMIN" || user.isViewAsPreview) return unavailable();
   await ensureRbacMatrixSeeded(prisma);
 
   const [roles, cells, history, profile] = await Promise.all([
@@ -57,7 +62,7 @@ export async function GET() {
       orderBy: { sortOrder: "asc" },
     }),
     prisma.modulePermission.findMany({
-      where: { role: { isActive: true } },
+      where: { role: { isActive: true }, moduleKey: { in: Array.from(labels.keys()) } },
       orderBy: [{ sortOrder: "asc" }],
     }),
     prisma.permissionMatrixHistory.findMany({
@@ -81,10 +86,10 @@ export async function GET() {
 
   return NextResponse.json({
     roles,
-    modules: MODULE_DEFINITIONS,
-    cells,
+    cells: cells.map(({roleCode,moduleKey,accessLevel,scope})=>({roleCode,moduleKey,accessLevel,scope})),
     history: history.map((h) => ({
       ...h,
+      moduleLabel: labels.get(h.moduleKey) ?? h.moduleLabel,
       changedAt: h.changedAt.toISOString(),
     })),
     policyConfig: {
@@ -101,6 +106,7 @@ export async function PATCH(request: Request) {
   const { user: actor, error } = await requireApiAuth("settings:write");
   if (error) return error;
 
+  if (actor.roleCode !== "ADMIN" || actor.isViewAsPreview) return unavailable();
   const body = await request.json();
 
   if (body?.action === "UPDATE_MATRIX") {
@@ -113,16 +119,14 @@ export async function PATCH(request: Request) {
     }
 
     const { updates, reason } = parsed.data;
+    if (updates.some(u=>!labels.has(u.moduleKey))) {
+      return NextResponse.json({error:"This permission cannot be edited here."},{status:400});
+    }
     const modMap = new Map(MODULE_DEFINITIONS.map((m) => [m.key, m]));
     let changedCount = 0;
 
     await prisma.$transaction(async (tx) => {
       for (const upd of updates) {
-        // Admin always keeps settings_admin FULL so Admin never locks itself out
-        if (upd.roleCode === "ADMIN" && upd.moduleKey === "settings_admin" && upd.accessLevel !== "FULL") {
-          throw new Error("Admin must retain Full access to Settings, Users & Audit Log.");
-        }
-
         const existing = await tx.modulePermission.findUnique({
           where: {
             roleCode_moduleKey: {
@@ -133,7 +137,7 @@ export async function PATCH(request: Request) {
         });
 
         const modDef = modMap.get(upd.moduleKey as never);
-        const modLabel = existing?.moduleLabel ?? modDef?.label ?? upd.moduleKey;
+        const modLabel = labels.get(upd.moduleKey) ?? modDef?.label ?? upd.moduleKey;
 
         const constraintsChanged =
           upd.constraintsJson !== undefined &&
@@ -197,7 +201,7 @@ export async function PATCH(request: Request) {
         });
         changedCount += 1;
       }
-    });
+    }, { timeout: 30000 });
 
     invalidatePermissionMatrixCache();
 
@@ -260,7 +264,7 @@ export async function PATCH(request: Request) {
             roleCode: code,
             moduleKey: mod.key,
             moduleLabel: mod.label,
-            accessLevel: cloned?.accessLevel ?? fb.accessLevel,
+            accessLevel: mod.key==="settings_admin" ? "NONE" : cloned?.accessLevel ?? fb.accessLevel,
             scope: cloned?.scope ?? fb.scope,
             notes: cloned?.notes ?? fb.notes ?? null,
             sortOrder: mod.sortOrder,

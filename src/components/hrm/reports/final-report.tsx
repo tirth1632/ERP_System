@@ -55,9 +55,9 @@ export function FinalReport({masters,initialSubtab}:{masters:HrmMastersData; ini
         <div className="flex flex-wrap gap-4"><strong>{data.rows.length} {data.rows.length === 1 ? "employee" : "employees"}</strong>
           <a className="underline" href={url+"&format=excel"}>Excel</a><a className="underline" href={url+"&format=pdf"}>PDF</a></div>
         {!data.rows.length && <p>No matching employees in this period.</p>}
-        <div className="overflow-auto max-h-[60vh]"><table className="w-full text-left whitespace-nowrap [&_td]:p-2 [&_th]:p-2">
+        <div className="overflow-auto max-h-[60vh]"><table className="phone-records w-full text-left whitespace-nowrap [&_td]:p-2 [&_th]:p-2">
           <thead className="sticky top-0 bg-slate-100"><tr>{data.headers.map(h=><th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{data.rows.map(row=><tr key={row[0]} className="border-t">{row.map((v,i)=><td key={i}>{v}</td>)}</tr>)}</tbody>
+          <tbody>{data.rows.map(row=><tr key={row[0]} className="border-t">{row.map((v,i)=><td key={i} data-label={data.headers[i]}>{v}</td>)}</tr>)}</tbody>
         </table></div>
         <p className="text-slate-500">Present includes late arrivals, field visits and half days at 0.5. Workdays count recorded dates excluding holidays and weekly offs. Unmarked dates are excluded. OT hours include approved overtime only.</p>
       </>}

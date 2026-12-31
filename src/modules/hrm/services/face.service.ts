@@ -11,7 +11,7 @@ export const DEFAULT_DPDP_POLICY_VERSION = "DPDP-2026-v1";
 const ORIGINAL_ATTENDANCE_NOTICE =
   "Joyous Industries collects encrypted facial recognition templates (numeric embeddings, not raw photos) solely for 1:1 attendance verification and field-visit confirmation, and captures GPS location strictly at punch-in, punch-out, and logged field visits (never continuous background tracking). Templates are retained during active employment and automatically deleted upon exit or consent withdrawal. Attendance selfies are purged after the configured retention period (default 90 days). You may withdraw consent at any time from My Attendance and fall back to manual regularization.";
 
-export const DEFAULT_DPDP_POLICY_TEXT = ORIGINAL_ATTENDANCE_NOTICE.replace(
+export const DEFAULT_DPDP_POLICY_TEXT = ORIGINAL_ATTENDANCE_NOTICE.replace("Joyous Industries","Your employer").replace(
   "strictly at punch-in, punch-out, and logged field visits (never continuous background tracking)",
   "at punch-in, punch-out and logged field visits. This consent alone does not start background tracking. You can separately share your location with admins during a shift. On Android this includes background GPS, battery and serving cell details. Stop sharing at any time from the app or notification"
 );
@@ -268,7 +268,9 @@ export async function getOrCreateAttendanceSettings() {
     where: { id: "default" },
   });
   if (!settings) {
-    settings = await prisma.attendanceSettings.create({
+    // Several first-login requests can initialize the same company's defaults.
+    await prisma.attendanceSettings.createMany({
+      skipDuplicates: true,
       data: {
         id: "default",
         faceMatchThreshold: 0.45,
@@ -280,6 +282,7 @@ export async function getOrCreateAttendanceSettings() {
         dpdpPolicyText: DEFAULT_DPDP_POLICY_TEXT,
       },
     });
+    settings = await prisma.attendanceSettings.findUniqueOrThrow({ where: { id: "default" } });
   }
   // Clarify the separate shift opt-in for installations using the original default.
   // Preserve administrator-authored notices.

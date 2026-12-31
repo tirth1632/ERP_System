@@ -458,7 +458,7 @@ export function FaceEnrollmentFlow({
                   className="mt-0.5 h-4 w-4 rounded border-slate-300"
                 />
                 <span>
-                  I explicitly consent to Joyous Industries storing encrypted face embeddings and capturing GPS only at check-in, check-out, and field visits.
+                  I explicitly consent to my employer storing encrypted face embeddings and capturing GPS only at check-in, check-out, and field visits.
                 </span>
               </label>
             </div>

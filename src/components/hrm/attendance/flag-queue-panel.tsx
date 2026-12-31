@@ -404,7 +404,7 @@ export function FlagQueuePanel({
           ) : flags.length === 0 ? (
             <p className="text-sm text-slate-500 py-4">No flags match the selected filters.</p>
           ) : (
-            <Table>
+            <Table className="phone-records">
               <TableHeader>
                 <TableRow>
                   <TableHead>Employee</TableHead>
@@ -418,7 +418,7 @@ export function FlagQueuePanel({
               <TableBody>
                 {flags.map((f) => (
                   <TableRow key={f.id}>
-                    <TableCell>
+                    <TableCell data-label="Employee">
                       <p className="font-medium text-slate-900">{f.employee.fullName}</p>
                       <p className="text-xs text-slate-500">
                         {f.employee.empCode} &bull;{" "}
@@ -435,13 +435,13 @@ export function FlagQueuePanel({
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label="Rule & Group">
                       <p className="font-mono text-xs font-semibold text-slate-900">
                         {f.code}
                       </p>
                       <p className="text-[11px] text-slate-500">{f.group}</p>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label="Severity">
                       <Badge
                         variant={
                           f.severity === "HIGH"
@@ -454,7 +454,7 @@ export function FlagQueuePanel({
                         {f.severity}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-xs max-w-sm">
+                    <TableCell data-label="Evidence" className="text-xs max-w-sm">
                       {f.evidence?.advisoryLabel && (
                         <Badge variant="outline" className="mb-1 mr-1">
                           {f.evidence.advisoryLabel}
@@ -472,7 +472,7 @@ export function FlagQueuePanel({
                         </a>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label="Status">
                       <Badge
                         variant={
                           f.status === "APPROVED"
@@ -490,7 +490,7 @@ export function FlagQueuePanel({
                         <p className="text-[11px] text-slate-500 mt-0.5">{f.reasonCode}</p>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label="Action">
                       <div className="flex flex-wrap gap-1.5">
                         {canApprove && f.status === "OPEN" && (
                           <>
@@ -601,7 +601,7 @@ export function FlagQueuePanel({
               <p className="text-sm text-slate-500">No flags recorded in this period.</p>
             ) : (
               <>
-                <Table>
+                <Table className="phone-records">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Flag Code</TableHead>
@@ -614,16 +614,16 @@ export function FlagQueuePanel({
                   <TableBody>
                     {report.byType.map((row) => (
                       <TableRow key={row.code}>
-                        <TableCell className="font-mono text-xs font-semibold">
+                        <TableCell data-label="Flag Code" className="font-mono text-xs font-semibold">
                           {row.code}
                         </TableCell>
-                        <TableCell className="text-xs font-medium">{row.total}</TableCell>
-                        <TableCell className="text-xs">{row.open}</TableCell>
-                        <TableCell className="text-xs">
+                        <TableCell data-label="Total" className="text-xs font-medium">{row.total}</TableCell>
+                        <TableCell data-label="Open" className="text-xs">{row.open}</TableCell>
+                        <TableCell data-label="Approved / Rejected" className="text-xs">
                           {row.approved} / {row.rejected}
                           {row.approveRate !== null && ` (${row.approveRate}% approved)`}
                         </TableCell>
-                        <TableCell className="text-xs text-slate-600">
+                        <TableCell data-label="Tuning Suggestion" className="text-xs text-slate-600">
                           {row.tuningSuggestion || "Thresholds balanced"}
                         </TableCell>
                       </TableRow>

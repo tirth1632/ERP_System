@@ -1,17 +1,21 @@
+import { ManufacturingCards } from "./manufacturing-cards";
+import type { ManufacturingSnapshot } from "@/modules/production/dashboard";
+import type { ledgerSummary } from "@/modules/account/ledger";
 import type { ChartTab, accountSnapshot, workforceSnapshot } from "@/lib/dashboard-charts";
 import Link from "next/link";
-import { ArrowUpRight, BriefcaseBusiness, CalendarDays, ChartNoAxesCombined, Clock3, FileText,
-  ListChecks, MapPin, Receipt, Truck, Users, Wallet, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, BriefcaseBusiness, CalendarDays, ChartNoAxesCombined, Clock3, Factory, FileText,
+  Landmark, ListChecks, MapPin, Receipt, Truck, Users, Wallet, type LucideIcon } from "lucide-react";
 import { Bars, card, ChartCard, Columns, grid, Heading, money, number, Ring } from "./dashboard-charts";
 import { DashboardRefresh } from "./dashboard-refresh";
 
 export interface DashboardPayload {
   version: string | null;
   updatedAt: string;
+  ledger?: Awaited<ReturnType<typeof ledgerSummary>>;
   account?: Awaited<ReturnType<typeof accountSnapshot>>;
   workforce?: Awaited<ReturnType<typeof workforceSnapshot>>;
   roleCode: string;
-  canViewInventory?: boolean;
+  manufacturing?: ManufacturingSnapshot;
   canViewAccount?: boolean;
   roleName: string;
   userName: string;
@@ -78,7 +82,7 @@ export interface DashboardPayload {
 
 type Metric = [string, string, string, LucideIcon, string, string];
 type Task = [string, number, string, LucideIcon];
-const hr = "/hrm?tab=", expenses = "/account?tab=expenses", payroll = "/account?tab=payroll";
+const hr = "/hrm?tab=", expenses = "/hrm?tab=payroll&section=expenses", payroll = "/hrm?tab=payroll";
 const time = (value:string|null) => value ? new Date(value).toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Kolkata"}) : "—";
 
 function Section({title,icon:Icon,children}:{title:string;icon:LucideIcon;children:React.ReactNode}) {
@@ -228,7 +232,28 @@ export function RoleHomeDashboard({data:d}:{data:DashboardPayload}) {
         </>}
       </div>
     </Section>}
-    {account && <Section title={account.company?"Account overview":"My account"} icon={Wallet}>
+    {d.manufacturing && <Section title="Manufacturing" icon={Factory}>
+      <ManufacturingCards data={d.manufacturing}/>
+    </Section>}
+
+    {d.ledger && <Section title="Account" icon={Landmark}>
+      <div className="grid min-w-0 gap-4 xl:grid-cols-3">
+        <div className={card}>
+          <Heading name="Sale" href="/account?tab=sale" note="Customer invoices" />
+          <Bars currency tone="#0d9b8c" points={[{name:"Sales this month",value:d.ledger.sales},{name:"To collect · all bills",value:d.ledger.receivable}]} />
+        </div>
+        <div className={card}>
+          <Heading name="Purchase" href="/account?tab=purchase" note="Supplier bills" />
+          <Bars currency tone="#9171da" points={[{name:"Purchases this month",value:d.ledger.purchases},{name:"To pay · all bills",value:d.ledger.payable}]} />
+        </div>
+        <div className={card}>
+          <Heading name="Banking" href="/account?tab=banking" note="Recorded this month" />
+          <Bars currency points={[{name:"Money in",value:d.ledger.incoming},{name:"Money out",value:d.ledger.outgoing}]} />
+        </div>
+      </div>
+    </Section>}
+
+    {account && <Section title={account.company?"Payroll & expenses":"My pay & expenses"} icon={Wallet}>
       <div className={grid}>
         <article className={card}>
           <Heading name={account.company?"Regular payroll":"My regular payslips"} href={payroll}
@@ -251,7 +276,7 @@ export function RoleHomeDashboard({data:d}:{data:DashboardPayload}) {
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
       <Link href={expenses+"&subtab=advances"} prefetch={false} className="text-slate-600">Outstanding travel advances <strong className="ml-1 text-slate-900">{money(account.outstanding)}</strong></Link>
-      {account.company && <Link href="/account?tab=reports" prefetch={false} className="inline-flex items-center gap-1 text-sm font-medium text-indigo-700">Financial reports <ArrowUpRight className="size-4"/></Link>}
+      {account.company && <Link href="/hrm?tab=payroll&section=reports" prefetch={false} className="inline-flex items-center gap-1 text-sm font-medium text-indigo-700">Financial reports <ArrowUpRight className="size-4"/></Link>}
       </div>
     </Section>}
     {d.recentAudit && <article className={card}>

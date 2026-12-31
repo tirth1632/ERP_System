@@ -1,3 +1,4 @@
+import {companyKey} from "./company-context";
 import crypto from "crypto";
 
 const ALGO = "aes-256-gcm";
@@ -111,7 +112,7 @@ export function verifyTotpCode(secret: string, code: string, windowSteps = 1): b
 }
 
 export function generateInviteToken(): { token: string; tokenHash: string } {
-  const token = crypto.randomBytes(24).toString("hex");
+  const token = companyKey()+"."+crypto.randomBytes(24).toString("hex");
   return { token, tokenHash: hashInviteToken(token) };
 }
 

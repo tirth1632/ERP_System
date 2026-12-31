@@ -60,7 +60,7 @@ function SetPasswordInner() {
         return;
       }
       setSuccess(true);
-      setTimeout(() => router.push("/login?reason=password_updated"), 1000);
+      setTimeout(() => router.push("/login?reason=password_updated"+(token.includes(".")?"&company="+encodeURIComponent(token.split(".")[0]):"")), 1000);
     } catch {
       setErrorMsg("Network error.");
     } finally {
@@ -79,7 +79,7 @@ function SetPasswordInner() {
           <CardDescription>
             {inviteInfo
               ? `Account: ${inviteInfo.name} (${inviteInfo.email})`
-              : "Activate your Joyous Industries portal account"}
+              : "Activate your portal account"}
           </CardDescription>
         </CardHeader>
         <CardContent>

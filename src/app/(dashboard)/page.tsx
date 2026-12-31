@@ -1,4 +1,8 @@
 import { endOfCrmDay } from "@/modules/crm/calculations";
+import { stockPermissions } from "@/modules/production/permissions";
+import { manufacturingSnapshot } from "@/modules/production/dashboard";
+import { accountAccess } from "@/modules/account/access";
+import { ledgerSummary } from "@/modules/account/ledger";
 import { dashboardVersion } from "@/lib/dashboard-version";
 import {
   ApprovalStatus,
@@ -42,24 +46,28 @@ export default async function DashboardHomePage() {
     empCode: user.empCode,
     employeeId: user.employeeId,
     canViewAccount: hasPermission(user, "hrm:read"),
-    canViewInventory: hasModuleAccess(user, "stock_inventory", "OWN"),
+
   };
 
   const admin = user.roleCode === "ADMIN";
   const companyAccess = admin && hasModuleAccess(user, "hrm_admin_payroll", "VIEW")
     && user.matrix.hrm_admin_payroll.scope === "ALL";
   const auditAccess = admin && !user.isViewAsPreview && hasPermission(user, "audit:read");
-  const [crm, actor, account, workforce] = await Promise.all([
+  const [crm, actor, account, workforce, ledger, manufacturing] = await Promise.all([
     crmCharts(user, endOfToday),
     admin ? null : getHrmActor(),
     payload.canViewAccount && (admin ? companyAccess : (user.employeeId && hasModuleAccess(user, "hrm_self", "OWN")))
       ? accountSnapshot(admin, user.employeeId) : undefined,
     companyAccess ? workforceSnapshot(today, now) : undefined,
+    accountAccess(user).view ? ledgerSummary() : undefined,
+    stockPermissions(user).view ? manufacturingSnapshot(now) : undefined,
   ]);
   payload.crmTabs = crm?.tabs;
   payload.reminders = crm?.reminders;
   payload.crmStats = crm?.stats;
   payload.account = account;
+  payload.ledger = ledger;
+  payload.manufacturing = manufacturing;
   payload.workforce = workforce;
 
   if (companyAccess) {

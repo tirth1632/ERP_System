@@ -78,6 +78,13 @@ if errorlevel 1 (
   exit /b 1
 )
 
+node scripts\sync-company-schemas.mjs
+if errorlevel 1 (
+  echo [ERROR] Could not sync additional company schemas.
+  pause
+  exit /b 1
+)
+
 if /i "%~1"=="demo" (
   call npm run db:seed
   if errorlevel 1 (
@@ -96,7 +103,7 @@ echo Press Ctrl+C to stop the server.
 echo.
 if /i "%~1"=="demo" (
   set "JOYOUS_LOCAL_BUILD="
-  echo Demo mode - use Phone sync and Show admin demo code for admin access.
+  echo Demo mode - use Phone sync and Generate admin code for admin access.
   goto startPortal
 )
 node scripts\local-build.mjs

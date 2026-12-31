@@ -1,8 +1,5 @@
-import { EmployeeProfile } from "@/components/hrm/employee-profile";
+import { redirect } from "next/navigation";
 
-export const dynamic = "force-dynamic";
-
-export default async function EmployeeProfilePage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  return <EmployeeProfile id={id} account />;
+export default async function LegacyEmployeePay({ params }: { params: Promise<{ id: string }> }) {
+  redirect("/hrm/employees/" + encodeURIComponent((await params).id) + "?view=payroll");
 }

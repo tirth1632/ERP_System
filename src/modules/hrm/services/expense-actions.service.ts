@@ -44,7 +44,7 @@ async function notifyUsers(
           title: payload.title,
           message: payload.message,
           type: payload.type,
-          link: "/account?tab=expenses",
+          link: "/hrm?tab=payroll&section=expenses",
         },
       })
     )
@@ -1026,6 +1026,7 @@ export async function exportExpenseDocument(
   params: { type: string; format: "CSV" | "EXCEL" | "PDF"; batchId?: string; claimId?: string },
   request?: Request
 ): Promise<{ filename: string; mimeType: string; content: Buffer | string }> {
+  const companyName=(await prisma.companyProfile.findUniqueOrThrow({where:{id:"default"}})).companyName;
   const docType = params.type.toUpperCase();
   assertExportRateLimit(actor.user.id, `EXPENSE_${docType}`);
 
@@ -1040,7 +1041,7 @@ export async function exportExpenseDocument(
     const pdf = buildTablePdf({
       title: `EXPENSE PAYOUT STATEMENT — ${claim.claimNumber}`,
       subtitle: `${claim.employee.fullName} (${claim.employee.empCode}) | Status: ${claim.status} | Ref: ${claim.payoutRef || "Pending"}`,
-      companyName: "Joyous Industries Pvt. Ltd.",
+      companyName,
       companyAddress: "Ahmedabad, Gujarat",
       headers: ["Date", "Category", "Vendor", "Description", "Claimed", "Approved", "Decision"],
       rows: [
@@ -1111,7 +1112,7 @@ export async function exportExpenseDocument(
     const pdf = buildTablePdf({
       title: `EXPENSES & REIMBURSEMENTS REPORT`,
       subtitle: `Claims: ${rows.length} | Paid This Month: Rs.${ws.dashboard.cards.paidThisMonth}`,
-      companyName: "Joyous Industries Pvt. Ltd.",
+      companyName,
       companyAddress: "Ahmedabad, Gujarat",
       headers,
       rows,
@@ -1119,6 +1120,6 @@ export async function exportExpenseDocument(
     return { filename: `Expense-Report-${new Date().toISOString().slice(0, 10)}.pdf`, mimeType: "application/pdf", content: pdf };
   }
 
-  const xml = buildTableWorkbookXml([{ name: "Expenses Report", headers, rows }], "Joyous Industries — Expenses & Reimbursements Report");
+  const xml = buildTableWorkbookXml([{ name: "Expenses Report", headers, rows }], companyName+" — Expenses & Reimbursements Report");
   return { filename: `Expense-Report-${new Date().toISOString().slice(0, 10)}.xls`, mimeType: "application/vnd.ms-excel; charset=utf-8", content: xml };
 }

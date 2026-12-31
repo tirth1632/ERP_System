@@ -1,12 +1,13 @@
 "use client";
 
+import { useWorkspaceGuard } from "@/components/settings/company-spaces";
 import "./phone.css";
 import { ThemePicker } from "@/components/layout/theme-picker";
 import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import type { FaceEnrollmentStatus } from "@prisma/client";
-import { Bell, CalendarDays, Clock3, LogOut, MapPin, ScanFace } from "lucide-react";
+import { Bell, CalendarDays, Clock3, LogOut, MapPin, ScanFace, Wallet } from "lucide-react";
 import { signOut } from "next-auth/react";
 import { toast } from "sonner";
 import { MyAttendanceView } from "@/components/hrm/attendance/my-attendance-view";
@@ -17,6 +18,7 @@ const Attendance = dynamic(() => import("@/components/hrm/attendance/company-att
   ssr: false,
   loading: () => <p role="status">Loading attendance...</p>,
 });
+const MyPay = dynamic(() => import("./my-pay").then(m => m.MyPay));
 const Tracking = dynamic(() => import("@/components/hrm/attendance/employee-tracking-view").then(m => m.EmployeeTrackingView));
 
 const Leave = dynamic(() => import("@/components/hrm/leave/leave-management-view").then(m => m.LeaveManagementView));
@@ -26,13 +28,15 @@ type Notice = { id: string; title: string; message: string; isRead: boolean; cre
 type Device = { tracking: boolean; alerts: boolean; status: string };
 type Employee = { id: string; fullName: string; faceStatus: FaceEnrollmentStatus };
 
-export function EmployeeApp({ employee, company, logo, admin, showDashboard }: {
+export function EmployeeApp({ workspace, employee, company, logo, admin, showDashboard }: {
+  workspace: string;
   showDashboard?: boolean;
   admin: { name: string; masters: HrmMastersData } | null;
   employee: Employee | null; company: string; logo: string | null;
 }) {
+  useWorkspaceGuard(workspace);
   const [tab, setTab] = useState(0);
-  const navigation = admin ? [...tabs, ["Tracking", MapPin] as const] : tabs;
+  const navigation = [...tabs, admin ? ["Tracking", MapPin] as const : ["Pay", Wallet] as const];
   useHrmPolling(!!admin || !!employee);
   const [device, setDevice] = useState<Device | null>(null);
   const [active, setActive] = useState<boolean | null>(null);
@@ -45,7 +49,7 @@ export function EmployeeApp({ employee, company, logo, admin, showDashboard }: {
         employee ? fetch("/api/hrm/attendance/tracking?session=1", { cache: "no-store" }) : null,
         fetch("/api/notifications", { cache: "no-store" }),
       ]);
-      if (shift?.status === 401 || shift?.status === 403 || notices.status === 401) return location.reload();
+      if ([401,403,409].includes(shift?.status ?? 0) || [401,409].includes(notices.status)) return location.reload();
       if ((shift && !shift.ok) || !notices.ok) throw new Error();
       if (shift) setActive((await shift.json()).active);
       setInbox(await notices.json());
@@ -106,6 +110,7 @@ export function EmployeeApp({ employee, company, logo, admin, showDashboard }: {
         {tab === 0 && admin && <Attendance actorEmployeeId={null} actorEmployeeName={admin.name}
           actorFaceStatus="NOT_ENROLLED" isHrAdmin canApprove isSuperAdmin masters={admin.masters}/>}
         {tab === 4 && admin && <Tracking/>}
+        {tab === 4 && employee && <MyPay/>}
         {tab === 0 && employee && <>
           {device && <section className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
             <h2 className="flex items-center gap-2 font-semibold"><MapPin size={17}/>Shift location</h2>
@@ -131,7 +136,7 @@ export function EmployeeApp({ employee, company, logo, admin, showDashboard }: {
             <span className="text-xs">{new Date(n.createdAt).toLocaleString("en-IN")}{!n.isRead && " · Tap to mark read"}</span>
           </button>)}
         </>}
-        <nav className={`fixed inset-x-0 bottom-0 z-30 mx-auto grid max-w-2xl border-t bg-white py-2 shadow-lg ${admin ? "grid-cols-5 [&_button]:text-[10px]" : "grid-cols-4"}`}>
+        <nav className={`fixed inset-x-0 bottom-0 z-30 mx-auto grid max-w-2xl border-t bg-white py-2 shadow-lg grid-cols-5`}>
           {navigation.map(([name, Icon], index) => <button key={name} aria-current={tab === index ? "page" : undefined}
             className="relative flex flex-col items-center gap-1 py-2 text-xs font-medium text-slate-500 aria-current:text-amber-700"
             onClick={() => { setTab(index); window.scrollTo(0, 0); void refresh(); }}>

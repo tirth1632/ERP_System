@@ -50,6 +50,10 @@ export function CrmWorkspace({
   const [followUps, setFollowUps] = useState<FollowUpRowDTO[]>(initialFollowUps);
   const [quotations, setQuotations] = useState<QuotationRowDTO[]>(initialQuotations);
   const [activeTab, setActiveTab] = useState("leads");
+  function changeTab(tab:string) {
+    setActiveTab(tab);
+    window.history.replaceState(null, "", "/crm?tab=" + encodeURIComponent(tab));
+  }
   const [quotePrefill, setQuotePrefill] = useState<(QuotePrefillTarget & { seq: number }) | null>(
     null
   );
@@ -127,7 +131,7 @@ export function CrmWorkspace({
   }, [permissions.canReadQuotes]);
 
   function handleCreateQuoteFromTarget(target: QuotePrefillTarget) {
-    setActiveTab("quotations");
+    changeTab("quotations");
     setQuotePrefill((prev) => ({
       ...target,
       seq: (prev?.seq ?? 0) + 1,
@@ -216,8 +220,8 @@ export function CrmWorkspace({
       </div>
 
       {/* Workspace Tabs */}
-      <Tabs value={activeTab} onValueChange={(tab) => { setQuotePrefill(null); setActiveTab(tab); }}>
-        <TabsList className="w-full justify-start overflow-x-auto">
+      <Tabs value={activeTab} onValueChange={(tab) => { setQuotePrefill(null); changeTab(tab); }}>
+        <TabsList className="joy-crm-tabs w-full justify-start overflow-x-auto">
           <TabsTrigger value="leads">Leads ({leads.length})</TabsTrigger>
           <TabsTrigger value="customers">Customers ({customers.length})</TabsTrigger>
           <TabsTrigger value="followups">Follow-ups ({followUps.length})</TabsTrigger>

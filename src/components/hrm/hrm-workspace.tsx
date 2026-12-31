@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useHrmLiveRefresh, useHrmPolling } from "@/lib/hrm-live-sync";
 import {
@@ -39,6 +40,10 @@ const LeaveManagementView = dynamic(
   () => import("@/components/hrm/leave/leave-management-view").then(mod => mod.LeaveManagementView),
   { loading: TabLoading }
 );
+const PayrollSection = dynamic(
+  () => import("@/components/account/account-workspace").then(mod => mod.PayrollSection),
+  { loading: TabLoading }
+);
 const ReportsWorkspaceView = dynamic(
   () => import("./reports/final-report").then(mod => mod.FinalReport),
   { loading: TabLoading }
@@ -64,6 +69,7 @@ export function HrmWorkspace({
   initialSummary,
   masters,
   canReport,
+  payrollAccess,
   canCreateEmployee,
   canEditEmployee,
   canApproveAttendance,
@@ -78,6 +84,7 @@ export function HrmWorkspace({
   initialSummary: HrmSummaryData;
   masters: HrmMastersData;
   canReport: boolean;
+  payrollAccess: boolean;
   canCreateEmployee: boolean;
   canEditEmployee: boolean;
   canApproveAttendance: boolean;
@@ -88,7 +95,16 @@ export function HrmWorkspace({
   isSuperAdmin: boolean;
 }) {
   const [summary, setSummary] = useState<HrmSummaryData>(initialSummary);
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const params = useSearchParams();
+  const requested = params.get("subtab") === "tracking" ? "tracking" : params.get("tab");
+  const activeTab = requested && (["employees","attendance","overtime","leave","payroll"].includes(requested)
+    || (requested === "reports" && canReport) || (requested === "tracking" && isSuperAdmin))
+    ? requested : initialTab;
+  function setActiveTab(tab: string) {
+    const next = "?tab=" + encodeURIComponent(tab);
+    // Focus and click can both fire before the search params update.
+    if (window.location.search !== next) window.history.pushState(null, "", "/hrm" + next);
+  }
   const [directory, setDirectory] = useState(initialDirectory);
   const [navTarget, setNavTarget] = useState<(HrmNavigationTarget & { seq: number }) | null>(null);
 
@@ -117,20 +133,12 @@ export function HrmWorkspace({
   }, [activeTab]);
 
   useEffect(() => {
-    const sp = new URLSearchParams(window.location.search);
-    const t = sp.get("subtab") === "tracking" ? "tracking" : sp.get("tab");
-    const sub = sp.get("subtab") || undefined;
-    const statusFilter = sp.get("statusFilter") || undefined;
-    if (
-      t && (t !== "reports" || canReport) &&
-      ([...["employees", "attendance", "overtime", "leave", "reports"], ...(isSuperAdmin ? ["tracking"] : [])].includes(t))
-    ) {
-      setActiveTab(t);
-      if (sub || statusFilter) {
-        setNavTarget({ tab: t, subtab: sub, statusFilter, seq: 1 });
-      }
-    }
-  }, [isSuperAdmin, canReport]);
+    const subtab = params.get("subtab") || undefined;
+    const statusFilter = params.get("statusFilter") || undefined;
+    setNavTarget(previous => subtab || statusFilter
+      ? { tab: activeTab, subtab, statusFilter, seq: (previous?.seq ?? 0) + 1 }
+      : null);
+  }, [params, activeTab]);
 
   const selfOnly = actorHrmRole === HrmRole.EMPLOYEE && !canApproveAttendance;
   const kpis = [
@@ -173,16 +181,16 @@ export function HrmWorkspace({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            People & attendance
+            People, attendance & payroll
           </h1>
           <p className="text-sm text-slate-500">
-            Employee directory, attendance, overtime and leave
+            Manage work hours, leave, pay and expenses
           </p>
         </div>
       </div>
 
       {/* Summary Cards Row */}
-      {!selfOnly && <div className="joy-metrics joy-kpi grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {!selfOnly && activeTab !== "payroll" && <div className="joy-metrics joy-kpi grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         {kpis.map((kpi,index) => {
           const Icon = kpi.icon;
           return (
@@ -204,12 +212,13 @@ export function HrmWorkspace({
 
       {/* Top Tab Bar */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="w-full justify-start">
+        <TabsList className="joy-hrm-tabs h-auto w-full flex-wrap justify-start">
           <TabsTrigger value="employees">Employees</TabsTrigger>
           <TabsTrigger value="attendance">Attendance</TabsTrigger>
           {isSuperAdmin && <TabsTrigger value="tracking">Live Tracking</TabsTrigger>}
           <TabsTrigger value="overtime">Overtime</TabsTrigger>
           <TabsTrigger value="leave">Leave</TabsTrigger>
+          <TabsTrigger value="payroll">Payroll</TabsTrigger>
           {canReport && (
             <TabsTrigger value="reports">Reports</TabsTrigger>
           )}
@@ -257,6 +266,10 @@ export function HrmWorkspace({
             initialStatusFilter={navTarget?.tab === "leave" ? navTarget.statusFilter : undefined}
             navSeq={navTarget?.seq}
           />
+        </TabsContent>
+
+        <TabsContent value="payroll">
+          <PayrollSection actorEmployeeId={actorEmployeeId} payrollAccess={payrollAccess} finance={isSuperAdmin} />
         </TabsContent>
 
         {canReport && <TabsContent value="reports">

@@ -55,7 +55,7 @@ export async function recordInquiry(input: z.infer<typeof inquirySchema>) {
       OR: [{ normalizedPhone }, { email: { equals: input.email, mode: "insensitive" } }] },
       select: { id: true }, orderBy: { createdAt: "desc" } });
     const product = input.productOrService ? await tx.product.findFirst({
-      where: { isActive: true, OR: [{ code: { equals: productFamily(input.productOrService), mode: "insensitive" } },
+      where: { isActive: true, category: {not:"MANUFACTURING"}, OR: [{ code: { equals: productFamily(input.productOrService), mode: "insensitive" } },
         { variants: { some: { sku: { equals: input.productOrService, mode: "insensitive" }, isActive: true } } },
         { name: { equals: input.productOrService, mode: "insensitive" } }] }, select: { id:true },
     }) : null;

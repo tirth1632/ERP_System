@@ -149,7 +149,7 @@ export function ExpensesWorkspaceView({
     subTab === "advances" || subTab === "policies" ? subTab : "claims";
   const navigate = (key: string) => {
     setSubTab(key);
-    window.history.replaceState(null, "", "/account?tab=expenses&subtab=" + key);
+    window.history.replaceState(null, "", "/hrm?tab=payroll&section=expenses&subtab=" + key);
   };
   const filtered = data.claims.filter(c => (statusFilter === "ALL" || c.status === statusFilter) &&
     (departmentId === "ALL" || c.departmentName === departmentId) &&

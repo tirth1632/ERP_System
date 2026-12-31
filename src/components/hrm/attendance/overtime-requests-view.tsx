@@ -50,6 +50,7 @@ interface OvertimeRequestRow {
 export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
   const [statusFilter, setStatusFilter] = useState("PENDING");
   const [search, setSearch] = useState("");
+  const [visibleCount, setVisibleCount] = useState(10);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [requests, setRequests] = useState<OvertimeRequestRow[]>([]);
@@ -193,13 +194,13 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
                 placeholder="Search employee..."
                 className="pl-8 h-8 w-44 text-xs"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => { setSearch(e.target.value); setVisibleCount(10); }}
               />
             </div>
             <Select
               className="w-36 h-8 text-xs"
               aria-label="Overtime status" value={statusFilter}
-              disabled={!!busyId} onChange={(e) => setStatusFilter(e.target.value)}
+              disabled={!!busyId} onChange={(e) => { setStatusFilter(e.target.value); setVisibleCount(10); }}
             >
               <option value="PENDING">Pending Approval</option>
               <option value="APPROVED">Approved</option>
@@ -234,7 +235,7 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((r) => {
+                {filtered.slice(0, visibleCount).map((r) => {
                   const otStartedAt =
                     r.checkOutAt && r.overtimeMinutes > 0
                       ? new Date(new Date(r.checkOutAt).getTime() - r.overtimeMinutes * 60_000)
@@ -319,6 +320,11 @@ export function OvertimeRequestsView({ canApprove }: { canApprove: boolean }) {
                 })}
               </TableBody>
             </Table>
+          )}
+          {!loading && !failed && filtered.length > visibleCount && (
+            <Button variant="outline" className="mt-3 w-full" onClick={() => setVisibleCount(count => count + 10)}>
+              Show more ({visibleCount} of {filtered.length})
+            </Button>
           )}
         </CardContent>
       </Card>

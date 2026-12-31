@@ -8,7 +8,7 @@ Run **run.bat**. Transfer **mobile/app/build/outputs/apk/debug/app-debug.apk** f
 
 1. Sign in as an administrator at http://localhost:3000 on the PC. Open **Phone sync** in the header, select the local network address and choose **Start sync**. If Windows asks, allow access on private networks only.
 2. In Joyous Employee, tap **Change PC**, type the displayed IP address and tap **Connect**. Enter the six-digit pairing code, then sign in with your employee account.
-3. For an admin test on your own device in development, use **Show admin demo code** in the PC panel and enter that code instead. Tap **Demo admin** to open the dashboard. Keep this code private. The employee code cannot authorize an admin login. Sign out and stop sync before handing a phone to someone else.
+3. For admin access select **Same Wi-Fi → Generate admin code**, enter the one-time six-digit code within five minutes, then sign in with your admin account. Pairing replaces the previous Wi-Fi admin pairing. Development mode also offers **Demo admin** after admin pairing. Keep this code private. The employee code cannot authorize an admin login. Sign out and stop sync before handing a phone to someone else.
 4. The app remembers the address. If it changes, use **Change PC** again. **Stop sync** disconnects Wi-Fi clients. Starting a new session after stopping or restarting Joyous requires a fresh code.
 5. Changing servers signs you out and stops background services.
 
@@ -25,7 +25,14 @@ Wi-Fi sync listens on TCP 8768 on the selected interface. Keep this port off the
 
 ## Admin dashboard
 
-Admin pairing and an authenticated admin account open the same dashboard as the web portal. Use the bottom navigation or menu for Dashboard, CRM, Production, HRM, Account and Settings, subject to your permissions. **Quick HRM** opens the phone attendance, leave, overtime, alerts and tracking view. Tap **Dashboard** there to return. Phone sync controls remain on the PC. Install Android build 1.6 or later for image/PDF selection in the web modules and camera and GPS support on HRM pages.
+Admin pairing and an authenticated admin account open the same dashboard as the web portal. Use the bottom navigation or menu for Dashboard, CRM, Manufacturing, HRM, Account and Settings, subject to your permissions. **Quick HRM** opens the phone attendance, leave, overtime, alerts and tracking view. Tap **Dashboard** there to return. Phone sync controls remain on the PC. Install Android build 1.6 or later for image/PDF selection in the web modules and camera and GPS support on HRM pages.
+
+## Company and pay access
+
+- An admin paired with an admin code can open the menu and use **Switch company** for companies granted to the account. Confirm the company shown in the header before opening **HRM → Payroll**. Switching reloads the workspace and clears unsaved edits.
+- For an employee account local to another company, sign out and enter its **Company code** before signing in. Leave the code blank for the main login.
+- **Pay → Payslips** shows the signed-in employee's released payslips. Tap a period to see the breakdown and **Save payslip PDF**. **Pay → Commissions** shows that employee's commission statements. External agents use private statement codes on the portal. Their payments are recorded separately from payroll.
+- Install Android build 1.8 or later to save payroll files. Android asks where to save each file. The file remains there after you switch companies or sign out. Use a private storage location and remove unneeded copies from shared devices.
 
 ## Optional local test
 

@@ -6,6 +6,7 @@ import DashboardHomePage from "@/app/(dashboard)/page";
 
 const mocks = vi.hoisted(() => ({
   current: vi.fn(),
+  manufacturing: vi.fn().mockResolvedValue({rows:[],days:["1 Jan","2 Jan","3 Jan","4 Jan","5 Jan","6 Jan","7 Jan"]}),
   actor: vi.fn().mockResolvedValue(null),
   approvals: vi.fn().mockResolvedValue(0),
   attendance: vi.fn().mockResolvedValue([]),
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   followUps: vi.fn().mockResolvedValue(0),
 }));
 
+vi.mock("@/modules/production/dashboard",()=>({manufacturingSnapshot:mocks.manufacturing}));
 vi.mock("next/navigation", async original => ({
   ...await original<typeof import("next/navigation")>(),
   useRouter: () => ({ refresh: vi.fn() }),
@@ -61,6 +63,22 @@ function asRole(roleCode: string) {
 
 describe("dashboard permissions", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each(["PRODUCTION_HEAD","STORE_HEAD","SALES_HEAD"])("links all inventory stages for %s",async role=>{
+    asRole(role).crm.accessLevel="NONE";
+    const html=renderToStaticMarkup(await DashboardHomePage());
+    expect(mocks.manufacturing).toHaveBeenCalledOnce();
+    for(const stage of ["RAW","SEMI","FINISHED"]) expect(html).toContain("/production?stage="+stage);
+    expect(html).toContain("Daily production");
+  });
+
+  it("does not fetch or expose manufacturing for assigned or revoked access",async ()=>{
+    asRole("EMPLOYEE").crm.accessLevel="NONE";
+    expect(renderToStaticMarkup(await DashboardHomePage())).not.toContain("/production?");
+    asRole("STORE_HEAD").production.accessLevel="NONE";
+    expect(renderToStaticMarkup(await DashboardHomePage())).not.toContain("Daily production");
+    expect(mocks.manufacturing).not.toHaveBeenCalled();
+  });
 
   it("limits every production order count and row to its creator", async () => {
     asRole("PRODUCTION_HEAD");

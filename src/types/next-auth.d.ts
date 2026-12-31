@@ -7,6 +7,9 @@ declare module "next-auth" {
     id: string;
     role: Role;
     roleCode: string;
+    company?: string;
+    home?: string;
+    homeVersion?: number;
     sessionVersion: number;
     mustChangePassword: boolean;
     phone?: string | null;
@@ -19,7 +22,10 @@ declare module "next-auth" {
       email: string;
       role: Role;
       roleCode: string;
-      sessionVersion: number;
+      company?: string;
+    home?: string;
+    homeVersion?: number;
+    sessionVersion: number;
       mustChangePassword: boolean;
       phone?: string | null;
     };
@@ -31,6 +37,9 @@ declare module "next-auth/jwt" {
     id: string;
     role: Role;
     roleCode: string;
+    company?: string;
+    home?: string;
+    homeVersion?: number;
     sessionVersion: number;
     mustChangePassword: boolean;
     phone?: string | null;

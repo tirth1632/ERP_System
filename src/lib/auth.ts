@@ -2,7 +2,7 @@ import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { prisma } from "@/lib/prisma";
+import { companyDb, primary } from "@/lib/prisma";
 import { authConfig } from "@/lib/auth.config";
 import { logAudit } from "@/lib/audit";
 import { normalizeLoginMobile, normalizeRoleCode } from "@/lib/rbac-matrix";
@@ -21,12 +21,28 @@ const loginSchema = z.object({
   totpCode: z.string().optional(),
 });
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const internalUpdate=crypto.randomUUID();
+export const { handlers, auth, signIn, signOut, unstable_update } = NextAuth({
   ...authConfig,
+  callbacks:{
+    ...authConfig.callbacks,
+    async jwt(args){
+      const token=await authConfig.callbacks!.jwt!(args);
+      if(token && args.trigger==="update" && args.session?.key===internalUpdate){
+        const u=args.session.user;
+        if(u.id!==token.id)throw new Error("Company identity mismatch");
+        token.homeVersion??=token.sessionVersion;
+        Object.assign(token,{company:u.company,role:u.role,roleCode:u.roleCode,sessionVersion:u.sessionVersion,
+          mustChangePassword:u.mustChangePassword,name:u.name,email:u.email,phone:u.phone});
+      }
+      return token;
+    }
+  },
   providers: [
     Credentials({
       name: "Credentials",
       credentials: {
+        company:{label:"Company code",type:"text"},
         identifier: { label: "Email or Mobile", type: "text" },
         password: { label: "Password", type: "password" },
         totpCode: { label: "2FA Code", type: "text" },
@@ -45,6 +61,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           throw new LoginFailedError("INVALID_INPUT");
         }
 
+        const company=String(creds.company||"main").trim().toLowerCase()||"main";
+        if(company!=="main" && (!/^[a-z][a-z0-9_]{1,29}$/.test(company)||
+          !await primary.companySpace.findFirst({where:{code:company,ready:true}})))throw new LoginFailedError("INVALID_CREDENTIALS");
+        const prisma=companyDb(company);
         const rawId = parsed.data.identifier.trim();
         const isEmail = rawId.includes("@");
         const mobileNorm = normalizeLoginMobile(rawId);
@@ -62,6 +82,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           },
         });
 
+        if(user && company!=="main" && await primary.user.findUnique({where:{id:user.id},select:{id:true}}))
+          throw new LoginFailedError("INVALID_CREDENTIALS");
         const settings = await prisma.companyProfile
           .findUnique({
             where: { id: "default" },
@@ -72,7 +94,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const lockoutMins = settings?.lockoutMinutes ?? 15;
 
         if (!user) {
-          await logAudit({
+          await logAudit({db:prisma,
             actorId: null,
             action: "LOGIN_FAILED",
             entityType: "User",
@@ -98,7 +120,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
                 data: { isActive: false, sessionVersion: { increment: 1 } },
               });
             }
-            await logAudit({
+            await logAudit({db:prisma,
               actorId: user.id,
               action: "LOGIN_FAILED",
               entityType: "User",
@@ -111,7 +133,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         }
 
         if (!user.isActive) {
-          await logAudit({
+          await logAudit({db:prisma,
             actorId: user.id,
             action: "LOGIN_FAILED",
             entityType: "User",
@@ -123,7 +145,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         }
 
         if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
-          await logAudit({
+          await logAudit({db:prisma,
             actorId: user.id,
             action: "LOGIN_FAILED",
             entityType: "User",
@@ -145,7 +167,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
               lockedUntil: shouldLock ? new Date(Date.now() + lockoutMins * 60_000) : null,
             },
           });
-          await logAudit({
+          await logAudit({db:prisma,
             actorId: user.id,
             action: "LOGIN_FAILED",
             entityType: "User",
@@ -167,7 +189,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           }
           const secret = decryptSecret(user.twoFactorSecretEnc);
           if (!verifyTotpCode(secret, code)) {
-            await logAudit({
+            await logAudit({db:prisma,
               actorId: user.id,
               action: "LOGIN_FAILED",
               entityType: "User",
@@ -191,7 +213,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           },
         });
 
-        await logAudit({
+        await logAudit({db:prisma,
           actorId: user.id,
           action: "LOGIN",
           entityType: "User",
@@ -201,8 +223,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         });
 
         return {
-          id: user.id,
-          name: user.name,
+          company, id:user.id,
+          name:user.name,
           email: user.email,
           role: user.role,
           roleCode,
@@ -214,3 +236,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     }),
   ],
 });
+
+export async function switchIdentity(company:string,user:Pick<import("@prisma/client").User,"id"|"role"|"roleCode"|"name"|"sessionVersion"|"phone"|"email"|"mustChangePassword">){
+  return unstable_update({key:internalUpdate,user:{company,id:user.id,role:user.role,roleCode:user.roleCode,name:user.name,
+    sessionVersion:user.sessionVersion,email:user.email,phone:user.phone,mustChangePassword:user.mustChangePassword}} as Parameters<typeof unstable_update>[0]);
+}

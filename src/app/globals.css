@@ -1,5 +1,6 @@
 @import "tailwindcss" source("../");
 @import "./workspace.css";
+@import "./mobile.css";
 
 :root {
   --background: #f8fafc;

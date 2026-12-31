@@ -11,5 +11,5 @@ export default async function ProductionPage() {
   if (!user) redirect("/login");
   const { view, kinds } = stockPermissions(user);
   if (!view || user.mustChangePassword) redirect("/forbidden");
-  return <Inventory initial={await stockSnapshot(!!kinds.length)} kinds={kinds} />;
+  return <Inventory initial={await stockSnapshot(!!kinds.length,undefined,kinds.includes("PRODUCED"))} kinds={kinds} />;
 }

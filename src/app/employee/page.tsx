@@ -28,6 +28,6 @@ export default async function EmployeePage({ searchParams }: { searchParams: Pro
         select: { id: true, fullName: true, faceStatus: true },
       }) : null;
   const { companyName, logoUrl } = await getOrCreateCompanyProfile();
-  return <EmployeeApp employee={employee} company={companyName} logo={logoUrl} showDashboard={!!admin && pairing === "admin"}
+  return <EmployeeApp workspace={actor.user.company??"main"} employee={employee} company={companyName} logo={logoUrl} showDashboard={!!admin && pairing === "admin"}
     admin={admin ? { name: actor.user.name, masters: await getHrmMasters(actor) } : null} />;
 }

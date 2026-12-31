@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { getCurrentUser } from "@/lib/rbac";
 import { getOrCreateCompanyProfile } from "@/modules/shared/services/settings.service";
+import {choices} from "@/lib/companies";
 import { AppShell } from "@/components/layout/app-shell";
 import { PostLoginLocationTracker } from "@/components/hrm/attendance/post-login-location-tracker";
 
@@ -26,7 +27,7 @@ export default async function DashboardLayout({
     redirect("/change-password");
   }
 
-  let companyName = "Joyous Industries";
+  let companyName = "Company";
   let logoUrl: string | null = null;
   try {
     const profile = await prisma.companyProfile.findUnique({
@@ -39,7 +40,7 @@ export default async function DashboardLayout({
   }
 
   return (
-    <AppShell user={user} companyName={companyName} logoUrl={logoUrl}
+    <AppShell spaces={await choices(user)} user={user} companyName={companyName} logoUrl={logoUrl}
       phoneAdmin={(await headers()).get("x-joyous-pair") === "admin"}>
       <PostLoginLocationTracker userId={user.id} />
       {children}

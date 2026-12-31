@@ -643,7 +643,7 @@ export function RegularizationsTab({
                 </p>
               ) : (
                 <div className="overflow-x-auto">
-                  <Table>
+                  <Table className="phone-records">
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-8">
@@ -670,7 +670,7 @@ export function RegularizationsTab({
                     <TableBody>
                       {rows.map((r) => (
                         <TableRow key={r.id}>
-                          <TableCell>
+                          <TableCell data-label="Select">
                             <input
                               type="checkbox"
                               aria-label={`Select ${r.employee.fullName}`}
@@ -679,13 +679,13 @@ export function RegularizationsTab({
                               disabled={!(r.status === "PENDING" && r.canApproveThisRow)}
                             />
                           </TableCell>
-                          <TableCell>
+                          <TableCell data-label="Employee">
                             <p className="font-medium text-slate-900">{r.employee.fullName}</p>
                             <p className="text-[11px] text-slate-500">
                               {r.employee.empCode} &bull; {r.employee.department?.name ?? "Unassigned"}
                             </p>
                           </TableCell>
-                          <TableCell>
+                          <TableCell data-label="Date & Type">
                             <p className="font-medium text-slate-900">{formatDateIN(r.date)}</p>
                             <Badge variant="outline" className="mt-0.5 text-[10px]">
                               {typeLabel(r.requestType)}
@@ -705,7 +705,7 @@ export function RegularizationsTab({
                               </div>
                             )}
                           </TableCell>
-                          <TableCell className="text-xs">
+                          <TableCell data-label="Original vs Requested" className="text-xs">
                             <div className="text-slate-500">
                               Orig: <strong>{r.originalStatus ?? "ABSENT"}</strong> (
                               {fmtTimeIst(r.originalCheckIn)}–{fmtTimeIst(r.originalCheckOut)})
@@ -718,7 +718,7 @@ export function RegularizationsTab({
                               {r.reason}
                             </p>
                           </TableCell>
-                          <TableCell className="text-xs space-y-1">
+                          <TableCell data-label="Attachment / Flag" className="text-xs space-y-1">
                             {r.attachmentUrl ? (
                               <a
                                 href={r.attachmentUrl}
@@ -740,7 +740,7 @@ export function RegularizationsTab({
                               </div>
                             )}
                           </TableCell>
-                          <TableCell className="text-xs text-slate-600">
+                          <TableCell data-label="Submitted" className="text-xs text-slate-600">
                             <p>{formatDateIN(r.createdAt)}</p>
                             {r.status === "PENDING" && (
                               <p className="text-[11px] text-amber-700 font-medium">
@@ -748,7 +748,7 @@ export function RegularizationsTab({
                               </p>
                             )}
                           </TableCell>
-                          <TableCell className="text-xs">
+                          <TableCell data-label="Status & Approver" className="text-xs">
                             <Badge
                               variant={
                                 r.status === "APPROVED"
@@ -780,7 +780,7 @@ export function RegularizationsTab({
                               </p>
                             )}
                           </TableCell>
-                          <TableCell className="text-right">
+                          <TableCell data-label="Actions" className="text-right">
                             <div className="inline-flex items-center gap-1.5">
                               <Button
                                 type="button"

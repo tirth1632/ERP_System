@@ -10,8 +10,8 @@ android {
         applicationId = 'in.joyous.employee'
         minSdk = 30
         targetSdk = 36
-        versionCode = 8
-        versionName = '1.7'
+        versionCode = 9
+        versionName = '1.8'
         testInstrumentationRunner = 'in.joyous.employee.PortalSmoke'
         buildConfigField 'String', 'PORTAL', '"' + portal + '"'
     }

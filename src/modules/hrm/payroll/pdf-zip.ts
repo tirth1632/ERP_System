@@ -202,7 +202,7 @@ export function buildBrandedPayslipPdf(input: PayslipPdfInput): Buffer {
   // Geometric "JI" emblem
   rect(44, 757, 42, 42, "0.06 0.14 0.32");
   rect(48, 761, 34, 34, "0.85 0.46 0.02");
-  text(55, 773, "JI", 16, true, "1 1 1");
+  text(55, 773, input.company.companyName.trim().split(/\s+/).map(word=>word[0]).join("").slice(0,2).toUpperCase(), 16, true, "1 1 1");
 
   text(98, 792, input.company.companyName.toUpperCase(), 14, true, "0.06 0.14 0.32");
   if (input.company.tagline) {
@@ -337,7 +337,7 @@ export function buildBrandedPayslipPdf(input: PayslipPdfInput): Buffer {
   text(
     30,
     46,
-    "This is a system-generated payslip from Joyous Industries HRM and does not require a physical signature.",
+    "This is a system-generated payslip and does not require a physical signature.",
     7.5,
     false,
     "0.42 0.46 0.52"

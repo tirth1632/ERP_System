@@ -248,7 +248,7 @@ export async function getCrmMasters(user: SessionUser) {
       orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
     }),
     prisma.productVariant.findMany({
-      where: { isActive: true, product: { isActive: true } },
+      where: { isActive: true, product: { isActive: true, category: { not: "MANUFACTURING" } } },
       select: {
         id: true,
         sku: true,
@@ -1808,7 +1808,7 @@ export async function createQuotation(
   const variantIds = Array.from(new Set(input.items.map((i) => i.productVariantId)));
   const [variants, profile] = await Promise.all([
     prisma.productVariant.findMany({
-      where: { id: { in: variantIds }, isActive: true, product: { isActive: true } },
+      where: { id: { in: variantIds }, isActive: true, product: { isActive: true, category: { not: "MANUFACTURING" } } },
       include: { product: { select: { name: true, hsnCode: true, gstRate: true } } },
     }),
     getOrCreateCompanyProfile(),

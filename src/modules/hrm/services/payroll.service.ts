@@ -1,3 +1,4 @@
+import { checkCommissionQueue } from "@/lib/commission";
 import { payrollCost } from "@/modules/hrm/payroll/report-cost";
 import {
   ApprovalStatus,
@@ -626,6 +627,7 @@ export async function createOrRecalculatePayrollRun(
         month: input.month,
         year: input.year,
         status: ApprovalStatus.APPROVED,
+        ...(runType === "REGULAR" ? {} : { sourceType: { not: "COMMISSION" } }),
         OR: [{ payrollItemId: null }, ...(existingRun ? [{ payrollItem: { payrollRunId: existingRun.id } }] : [])],
       },
     }),
@@ -1484,6 +1486,7 @@ export async function transitionPayrollRun(
     if (input.paymentDate && (!Number.isFinite(payDate.getTime()) || payDate.toISOString().slice(0, 10) !== input.paymentDate || input.paymentDate > new Date(Date.now() + 19800000).toISOString().slice(0, 10))) throw new Error("Choose a valid payment date up to today.");
 
     const paidRun = await prisma.$transaction(async (tx) => {
+      await checkCommissionQueue(tx, run);
       const up = await tx.payrollRun.update({
         where: { id: run.id, status: run.status, updatedAt: run.updatedAt },
         data: {
@@ -1580,7 +1583,7 @@ export async function transitionPayrollRun(
                 i.netPay
               ).toLocaleString("en-IN")}. Download your branded PDF payslip in HRM.`,
               type: "PAYSLIP_RELEASED",
-              link: "/account?tab=payroll",
+              link: "/hrm?tab=payroll",
             },
           })
         ),
@@ -1602,26 +1605,30 @@ export async function transitionPayrollRun(
     return paidRun;
   }
 
-  const updated = await prisma.payrollRun.update({
-    where: { id: run.id, status: run.status, updatedAt: run.updatedAt },
-    data: {
-      status: targetStatus,
-      ...(input.action === "MARK_REVIEWED"
-        ? { reviewedById: actor.employeeId || actor.user.id }
-        : {}),
-      ...(input.action === "APPROVE"
-        ? { approvedById: actor.employeeId || actor.user.id, lockedAt: now }
-        : {}),
-      ...(input.action === "LOCK" ? { lockedAt: now } : {}),
-      ...(input.action === "UNLOCK"
-        ? {
-            lockedAt: null,
-            unlockedById: actor.user.id,
-            unlockedAt: now,
-            unlockedReason: input.reason!.trim(),
-          }
-        : {}),
-    },
+  const updated = await prisma.$transaction(async (tx) => {
+    const changed = await tx.payrollRun.update({
+      where: { id: run.id, status: run.status, updatedAt: run.updatedAt },
+      data: {
+        status: targetStatus,
+        ...(input.action === "MARK_REVIEWED"
+          ? { reviewedById: actor.employeeId || actor.user.id }
+          : {}),
+        ...(input.action === "APPROVE"
+          ? { approvedById: actor.employeeId || actor.user.id, lockedAt: now }
+          : {}),
+        ...(input.action === "LOCK" ? { lockedAt: now } : {}),
+        ...(input.action === "UNLOCK"
+          ? {
+              lockedAt: null,
+              unlockedById: actor.user.id,
+              unlockedAt: now,
+              unlockedReason: input.reason!.trim(),
+            }
+          : {}),
+      },
+    });
+    if (input.action !== "UNLOCK") await checkCommissionQueue(tx, run);
+    return changed;
   });
 
   if (input.action === "APPROVE") {
@@ -1641,7 +1648,7 @@ export async function transitionPayrollRun(
                 run.totalNetPay
               ).toLocaleString("en-IN")}). Ready for Accountant confirmation & payout.`,
               type: "PAYROLL_APPROVED",
-              link: "/account?tab=payroll",
+              link: "/hrm?tab=payroll",
             },
           })
         )
@@ -2108,31 +2115,35 @@ export async function syncCrmSalesIncentivesForMonth(
     const amt = Math.round((wonVal * pct) / 100);
     if (amt <= 0) continue;
 
-    const existing = await prisma.incentiveBonusEntry.findFirst({
-      where: {
-        employeeId: emp.id,
-        month: input.month,
-        year: input.year,
-        sourceType: "CRM_WON_VALUE",
-      },
-    });
-    if (existing) continue;
+    const entry = await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM "Employee" WHERE id=${emp.id} FOR UPDATE`;
+      const existing = await tx.incentiveBonusEntry.findFirst({
+        where: {
+          employeeId: emp.id,
+          month: input.month,
+          year: input.year,
+          sourceType: {in:["CRM_WON_VALUE","COMMISSION"]},
+        },
+      });
+      if (existing) return null;
 
-    const entry = await prisma.incentiveBonusEntry.create({
-      data: {
-        employeeId: emp.id,
-        month: input.month,
-        year: input.year,
-        category: "SALES_INCENTIVE",
-        sourceType: "CRM_WON_VALUE",
-        crmWonValue: wonVal,
-        incentivePercent: pct,
-        amount: amt,
-        description: `CRM Sales Incentive (${pct}% on Rs.${wonVal.toLocaleString("en-IN")} won orders)`,
-        status: ApprovalStatus.APPROVED,
-        createdById: actor.user.id,
-      },
+      return tx.incentiveBonusEntry.create({
+        data: {
+          employeeId: emp.id,
+          month: input.month,
+          year: input.year,
+          category: "SALES_INCENTIVE",
+          sourceType: "CRM_WON_VALUE",
+          crmWonValue: wonVal,
+          incentivePercent: pct,
+          amount: amt,
+          description: `CRM Sales Incentive (${pct}% on Rs.${wonVal.toLocaleString("en-IN")} won orders)`,
+          status: ApprovalStatus.APPROVED,
+          createdById: actor.user.id,
+        },
+      });
     });
+    if(!entry)continue;
     await logAudit({
       actorId: actor.user.id,
       action: "CREATE",

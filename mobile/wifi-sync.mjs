@@ -30,12 +30,18 @@ function pairingPage(res, message, digits = 6) {
     input,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;border:1px solid #cbd5e1;border-radius:10px;margin:8px 0}
     button{background:#14213b;color:white;font-weight:600}input{letter-spacing:5px;font-size:22px}strong{color:#b91c1c}
     </style><form method="post" action="/pair"><h2>Connect to Joyous</h2>
-    <p>Open Phone sync on the PC. ${digits === 6 ? "Enter the 6-digit Wi-Fi code." : "Under Mobile data, enter the 10-digit employee code or generate a 12-digit admin code."}</p>
+    <p>Open Phone sync on the PC. ${digits === 6 ? "Enter the 6-digit employee or admin code from Same Wi-Fi." : "Under Mobile data, enter the 10-digit employee code or generate a 12-digit admin code."}</p>
     <strong>${message}</strong><label>Pairing code<input name="code" inputmode="numeric" pattern="${digits === 6 ? "[0-9]{6}" : "[0-9]{10}|[0-9]{12}"}" maxlength="${digits === 6 ? 6 : 12}" required autocomplete="off"></label>
     <button>Connect</button></form></html>`);
 }
 
-export function phoneHandler(origin, code, backend = 3000, adminCode, remote = null) {
+export function newWifiAdminPairing(employeeCode, previousCode) {
+  let code;
+  do { code = String(randomInt(100000, 1000000)); } while (code === employeeCode || code === previousCode);
+  return { code, used: false, until: Date.now() + 300000 };
+}
+
+export function phoneHandler(origin, code, backend = 3000, wifiAdmin, remote = null) {
   const token = randomBytes(32).toString("hex");
   const cookie = "__Host-joyous-pair=" + token;
   const issueAdminCookie = () => "__Host-joyous-pair=" + randomBytes(32).toString("hex");
@@ -52,6 +58,7 @@ export function phoneHandler(origin, code, backend = 3000, adminCode, remote = n
       try {
         const health = await fetch("http://127.0.0.1:" + backend + "/api/health", { signal: AbortSignal.timeout(5000) });
         if (!health.ok || (await health.json()).db !== "connected") throw new Error();
+        if (remote?.marker) res.setHeader("X-Joyous-Instance", remote.marker);
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         return res.end(JSON.stringify({ status: "ok", db: "connected" }));
       } catch { return reject(503, "PC unavailable"); }
@@ -69,14 +76,15 @@ export function phoneHandler(origin, code, backend = 3000, adminCode, remote = n
         }
       } catch { return res.destroy(); }
       const entered = new URLSearchParams(body).get("code");
-      const admin = remote ? !!remote.admin?.code && entered === remote.admin.code : !!adminCode && entered === adminCode;
-      const ticket = admin && remote ? remote.admin : remote;
+      const adminTicket = remote ? remote.admin : wifiAdmin;
+      const admin = !!adminTicket?.code && entered === adminTicket.code;
+      const ticket = admin ? adminTicket : remote;
       if (ticket && (ticket.used || Date.now() >= ticket.until))
         return retry("Code expired or used. Generate a new code in Phone sync.");
       if (!admin && entered !== (ticket ? ticket.code : code)) return retry("Incorrect pairing code.");
       if (ticket) ticket.used = true;
-      // Only the most recently paired remote admin phone retains admin access.
-      if (remote && admin) adminCookie = issueAdminCookie();
+      // Only the most recently paired admin phone retains admin access.
+      if (admin) adminCookie = issueAdminCookie();
       attempts = 0;
       // A new pairing must not inherit the previous phone user's portal session.
       const expire = (req.headers.cookie || "").split(/;\s*/).map(c => c.split("=")[0])
@@ -97,7 +105,7 @@ export function phoneHandler(origin, code, backend = 3000, adminCode, remote = n
     if (admin && path === "/" && req.method === "GET")
       return res.writeHead(307, { Location: "/dashboard" + req.url.slice(1), "Cache-Control": "no-store" }).end();
     const shared = /^\/(employee|login|change-password|_next\/static|_next\/image|favicon\.ico|manifest\.webmanifest|api\/(auth|hrm|notifications|files))(\/|$)/.test(path);
-    const workspace = /^\/(dashboard|crm|hrm|production|account|settings|forbidden|api\/(dashboard|crm|production|audit-logs|settings\/(access-reviews|company|logo|lookups|org-chart|permissions|users|view-as)))(\/|$)/.test(path);
+    const workspace = /^\/(dashboard|crm|hrm|production|account|settings|forbidden|statement|api\/(dashboard|statement|crm|production|account|companies|commissions|audit-logs|settings\/(access-reviews|company|logo|lookups|org-chart|permissions|users|view-as)))(\/|$)/.test(path);
     if (!shared && !(admin && workspace)) return reject(403, "Employee access only");
     req.headers["x-joyous-workspace"] = shared ? "0" : "1";
     req.headers.cookie = cookies.filter(value => !value.startsWith("__Host-joyous-pair=")).join("; ");
@@ -112,14 +120,11 @@ export async function startWifi(address) {
   const { stdout } = await promisify(execFile)("python",
     [join(process.cwd(), "mobile", "wifi-cert.py"), "issue", address], { windowsHide: true, timeout: 10000 });
   const code = String(randomInt(100000, 1000000));
-  let adminCode;
-  if (process.env.NODE_ENV === "development") {
-    do { adminCode = String(randomInt(100000, 1000000)); } while (adminCode === code);
-  }
-  const server = createServer(JSON.parse(stdout), phoneHandler("https://" + address + ":" + port, code, 3000, adminCode));
+  const admin = { code: "", used: true, until: 0 };
+  const server = createServer(JSON.parse(stdout), phoneHandler("https://" + address + ":" + port, code, 3000, admin));
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, address, () => resolve());
   });
-  return { server, address, code, adminCode };
+  return { server, address, code, admin };
 }

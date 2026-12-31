@@ -1,3 +1,4 @@
+import {uploadsRoot} from "./company-context";
 import path from "path";
 import fs from "fs/promises";
 
@@ -56,12 +57,6 @@ class LocalStorageProvider implements StorageProvider {
   }
 }
 
-let cachedProvider: StorageProvider | null = null;
-
 export function getStorageProvider(): StorageProvider {
-  if (!cachedProvider) {
-    // Future: switch on process.env.STORAGE_DRIVER === "s3"
-    cachedProvider = new LocalStorageProvider();
-  }
-  return cachedProvider;
+  return new LocalStorageProvider(uploadsRoot());
 }

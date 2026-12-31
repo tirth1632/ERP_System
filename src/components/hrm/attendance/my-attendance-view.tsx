@@ -614,7 +614,7 @@ export function MyAttendanceView({
                     {formatDateIN(fv.visitDate)} &bull; {fv.customerName}
                   </span>
                   <a
-                    href={`/account?tab=expenses&fieldVisitId=${fv.id}`}
+                    href={`/hrm?tab=payroll&section=expenses&fieldVisitId=${fv.id}`}
                     className="shrink-0 font-medium text-amber-700 hover:underline"
                   >
                     Add expense to this visit

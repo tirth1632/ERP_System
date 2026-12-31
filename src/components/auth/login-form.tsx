@@ -67,7 +67,7 @@ const DUMMY_LOGINS: Array<{
   },
 ];
 
-export function LoginForm({ companyName, pairing, internet }: { companyName: string; pairing?: string | null; internet?: boolean }) {
+export function LoginForm({ companyName, pairing, internet, multiple }: { multiple: boolean; companyName: string; pairing?: string | null; internet?: boolean }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const callbackUrl = searchParams.get("callbackUrl") || "/";
@@ -76,6 +76,7 @@ export function LoginForm({ companyName, pairing, internet }: { companyName: str
     account.employeeApp || (account.role === "Admin" && (pairing === "admin" || !pairing))) : DUMMY_LOGINS;
   const reason = searchParams.get("reason");
 
+  const [company,setCompany]=useState(searchParams.get("company")==="main"?"":searchParams.get("company")??"");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
@@ -100,7 +101,7 @@ export function LoginForm({ companyName, pairing, internet }: { companyName: str
     setLoading(true);
     try {
       const res = await signIn("credentials", {
-        identifier: idValue.trim(),
+        identifier: idValue.trim(),company:company.trim(),
         password: pwdValue,
         totpCode: totpValue.trim(),
         redirect: false,
@@ -242,7 +243,9 @@ export function LoginForm({ companyName, pairing, internet }: { companyName: str
               </details>
             )}
             {employeeLogin && demoPanel}
+            {!pairing&&<a href="/statement" className="mb-3 block text-sm text-indigo-600 underline">View commission statement</a>}
             <form onSubmit={handleSubmit} className="space-y-4">
+              <details open={multiple || !!company} className="text-sm"><summary className="cursor-pointer">Company code (optional)</summary><Input className="mt-2" aria-label="Company code" placeholder="Leave blank for your main login" value={company} onChange={e=>setCompany(e.target.value)}/></details>
               {infoMsg && (
                 <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
                   <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />

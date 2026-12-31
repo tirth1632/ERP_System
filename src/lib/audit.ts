@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 interface AuditParams {
+  db?: typeof prisma;
   actorId?: string | null;
   action:
     | "CREATE"
@@ -45,6 +46,7 @@ function toJsonValue(val: unknown): Prisma.InputJsonValue | undefined {
 }
 
 export async function logAudit({
+  db=prisma,
   actorId,
   action,
   entityType,
@@ -63,14 +65,14 @@ export async function logAudit({
     let resolvedActorId: string | null =
       actorId && actorId !== "guest-admin" ? actorId : null;
     if (resolvedActorId) {
-      const exists = await prisma.user.findUnique({
+      const exists = await db.user.findUnique({
         where: { id: resolvedActorId },
         select: { id: true },
       });
       if (!exists) resolvedActorId = null;
     }
 
-    await prisma.auditLog.create({
+    await db.auditLog.create({
       data: {
         actorId: resolvedActorId,
         action,

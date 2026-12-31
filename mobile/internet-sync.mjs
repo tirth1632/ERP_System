@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -11,6 +11,23 @@ export function newPairing() {
 
 export function newAdminPairing() {
   return { code: String(randomInt(100000000000, 1000000000000)), used: false, until: Date.now() + 300000 };
+}
+
+// A registered tunnel can still have no public DNS record or reach a stale origin.
+export async function checkInternet(address, marker, request = fetch) {
+  try {
+    const res = await request(address + "/api/health", {
+      cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(7000),
+    });
+    if (res.status !== 200 || res.headers.get("x-joyous-instance") !== marker) {
+      await res.body?.cancel();
+      return "unavailable";
+    }
+    const data = await res.json();
+    return data.status === "ok" && data.db === "connected" ? "ready" : "unavailable";
+  } catch (error) {
+    return ["ENOTFOUND","EAI_AGAIN"].includes(error?.cause?.code) ? "dns" : "unavailable";
+  }
 }
 
 export async function startInternet(backend = 3000) {
@@ -53,12 +70,28 @@ export async function startInternet(backend = 3000) {
     });
     clearTimeout(timeout);
     if (!server.listening) throw new Error("Tunnel stopped");
-    const pairing = { ...newPairing(), admin: { code: "", used: true, until: 0 } };
+    const pairing = { ...newPairing(), marker: randomBytes(16).toString("hex"), admin: { code: "", used: true, until: 0 } };
     server.removeAllListeners("request");
     server.on("request", phoneHandler(address, null, backend, undefined, pairing));
     const expires = Date.now() + 8 * 3600000;
     timeout = setTimeout(stop, expires - Date.now());
-    return { server, address, pairing, expires, stop };
+    let checked = 0, pending, activated = false;
+    async function check(force = false) {
+      if (!pending || (checked && (force || Date.now() - checked > 9000))) {
+        checked = 0;
+        pending = checkInternet(address, pairing.marker).then(result => {
+          if (result === "ready" && !activated) {
+            // DNS propagation must not consume the first pairing window.
+            Object.assign(pairing, newPairing());
+            activated = true;
+          }
+          checked = Date.now();
+          return result;
+        });
+      }
+      return pending;
+    }
+    return { server, address, pairing, expires, stop, check };
   } catch (error) {
     stop();
     throw error;

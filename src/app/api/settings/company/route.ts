@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/prisma";
+import { prisma,primary } from "@/lib/prisma";
 import { requireApiAuth } from "@/lib/rbac";
 import { logAudit } from "@/lib/audit";
 import { extractStateCodeFromGstin, findStateByNameOrCode } from "@/lib/states";
@@ -100,6 +100,7 @@ export async function PATCH(request: Request) {
     },
   });
 
+  if(user.company && user.company!=="main")await primary.companySpace.update({where:{code:user.company},data:{name:updated.companyName}});
   await logAudit({
     actorId: user.id,
     action: "UPDATE",
