@@ -6,8 +6,14 @@ import {getDefaultMatrixForRole} from "@/lib/rbac-matrix";
 import type {SessionUser} from "@/lib/rbac";
 
 const mockSpaces=vi.hoisted(()=>vi.fn().mockResolvedValue([{code:"north",name:"North"}]));
-vi.mock("@/lib/prisma",()=>({primary:{companySpace:{findMany:mockSpaces},companyProfile:{
-  findUnique:async()=>({companyName:"Main"})}}}));
+vi.mock("@/lib/prisma",()=>{
+  const modulePermission = {findFirst:async()=>({roleCode:"SALES_HEAD"})};
+  return {
+    primary:{modulePermission,companySpace:{findMany:mockSpaces},companyProfile:{
+      findUnique:async()=>({companyName:"Main"})}},
+    companyDb:()=>({modulePermission,user:{findUnique:async()=>({id:"user1",isActive:true,roleCode:"COMPANY_CRM"})}})
+  };
+});
 
 describe("company membership",()=>{
   const user=(roleCode:string)=>({id:"user1",company:"main",home:"main",roleCode,

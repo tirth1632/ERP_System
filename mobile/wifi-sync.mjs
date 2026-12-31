@@ -106,8 +106,13 @@ export function phoneHandler(origin, code, backend = 3000, wifiAdmin, remote = n
       return res.writeHead(307, { Location: "/dashboard" + req.url.slice(1), "Cache-Control": "no-store" }).end();
     const shared = /^\/(employee|login|change-password|_next\/static|_next\/image|favicon\.ico|manifest\.webmanifest|api\/(auth|hrm|notifications|files))(\/|$)/.test(path);
     const workspace = /^\/(dashboard|crm|hrm|production|account|settings|forbidden|statement|api\/(dashboard|statement|crm|production|account|companies|commissions|audit-logs|settings\/(access-reviews|company|logo|lookups|org-chart|permissions|users|view-as)))(\/|$)/.test(path);
-    if (!shared && !(admin && workspace)) return reject(403, "Employee access only");
-    req.headers["x-joyous-workspace"] = shared ? "0" : "1";
+    // Forward only CRM and the switch POST. The portal verifies the signed session,
+    // live CRM permission and company grants. Pairing alone never grants CRM access.
+    const crm = path === "/crm" || path.startsWith("/api/crm/") ||
+      (path === "/api/companies" && req.method === "POST");
+    const session = cookies.some(c => /^(?:__Secure-)?authjs\.session-token(?:\.0)?=.+/.test(c));
+    if (!shared && !(admin && workspace) && !(crm && session)) return reject(403, "Employee access only");
+    req.headers["x-joyous-workspace"] = shared ? "0" : crm ? "crm" : "1";
     req.headers.cookie = cookies.filter(value => !value.startsWith("__Host-joyous-pair=")).join("; ");
     req.headers["x-joyous-pair"] = admin ? "admin" : "employee";
     req.headers["x-joyous-connection"] = remote ? "internet" : "wifi";

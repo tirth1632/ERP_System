@@ -23,6 +23,12 @@ For temporary testing on this Windows PC, use **run.bat**. The local launcher ex
 
 Wi-Fi sync listens on TCP 8768 on the selected interface. Keep this port off the public internet. The debug build and Wi-Fi listener require Windows Python with cryptography under the same Windows account. The APK includes the public certificate. Protect the issuer files under %LOCALAPPDATA%\Joyous\PhoneSync. If they are replaced, rebuild and reinstall the APK.
 
+## CRM editors
+
+Pair with an employee code over Wi-Fi or mobile data and sign in with your main company account. Tap **Open CRM** on the employee screen. Editors without an employee profile go directly to CRM. Open the navigation menu and choose **Switch company**. The picker appears when another company is available. You can return to the main company there and open **Employee app** from the menu for self-service.
+
+Only active CRM editors with Edit or Full permission can use this route. Each additional company requires its own grant and an active linked account. Employee pairing does not open the admin dashboard or company management. Restart phone sync after updating the server to load the new relay rules.
+
 ## Admin dashboard
 
 Admin pairing and an authenticated admin account open the same dashboard as the web portal. Use the bottom navigation or menu for Dashboard, CRM, Manufacturing, HRM, Account and Settings, subject to your permissions. **Quick HRM** opens the phone attendance, leave, overtime, alerts and tracking view. Tap **Dashboard** there to return. Phone sync controls remain on the PC. Install Android build 1.6 or later for image/PDF selection in the web modules and camera and GPS support on HRM pages.

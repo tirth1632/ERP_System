@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 import { SessionUser } from "@/lib/rbac";
 import { accountAccess } from "@/modules/account/access";
 import { stockPermissions } from "@/modules/production/permissions";
-import { evaluateLegacyPermission, LegacyPermission, ModuleKey, satisfiesAccessLevel } from "@/lib/rbac-matrix";
+import { evaluateLegacyPermission, LegacyPermission, mapRoleCodeToHrmRole, ModuleKey, satisfiesAccessLevel } from "@/lib/rbac-matrix";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -68,6 +68,7 @@ export function AppShell({
   logoUrl,
   spaces,
   phoneAdmin = false,
+  phoneEditor = false,
   children,
 }: {
   user: SessionUser;
@@ -75,6 +76,7 @@ export function AppShell({
   logoUrl: string | null;
   spaces:{code:string;name:string}[];
   phoneAdmin?: boolean;
+  phoneEditor?: boolean;
   children: React.ReactNode;
 }) {
   useWorkspaceGuard(user.company??"main");
@@ -118,6 +120,7 @@ export function AppShell({
   }
 
   const visibleItems = NAV_ITEMS.filter((item) => {
+    if (phoneEditor) return item.href === "/crm";
     if (item.moduleKey === "accounting_billing") return accountAccess(user).view;
     if (item.moduleKey === "production") return stockPermissions(user).view;
     if (item.moduleKey === "settings_admin") {
@@ -240,7 +243,7 @@ export function AppShell({
         </div>
       </div>
 
-      <CompanyPicker spaces={spaces} current={user.company??"main"}/>
+      <CompanyPicker editor={user.roleCode !== "ADMIN"} spaces={spaces} current={user.company??"main"}/>
       <nav className="flex-1 space-y-2 overflow-y-auto px-4 py-6" aria-label="Workspace">
         {visibleItems.map((item) => {
           const isActive =
@@ -267,6 +270,8 @@ export function AppShell({
             </Link>
           );
         })}
+        {phoneEditor && user.company === user.home && user.employeeId && mapRoleCodeToHrmRole(user.roleCode) === "EMPLOYEE" && evaluateLegacyPermission(user.matrix,"hrm:read") &&
+          <a href="/employee" className="flex items-center gap-3 text-sm"><Users className="size-4" />Employee app</a>}
       </nav>
 
       <div className="border-t border-slate-800 p-4">

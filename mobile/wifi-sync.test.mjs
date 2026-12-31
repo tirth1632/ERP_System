@@ -57,6 +57,14 @@ test("internet admin requires an independent PC-issued code and replaces the pre
     assert.equal(await (await get(path, { headers: { cookie: admin } })).text(), "admin");
   }
   assert.equal(await (await get("/api/hrm/my-pay", {headers:{cookie:employee}})).text(), "employee");
+  const editor = { cookie: employee + "; __Secure-authjs.session-token=fixture" };
+  for (const path of ["/crm?tab=customers", "/api/crm/leads"]) {
+    assert.equal(await (await get(path, { headers: editor })).text(), "employee");
+  }
+  assert.equal(await (await get("/api/companies", { method: "POST", headers: editor })).text(), "employee");
+  for (const path of ["/dashboard", "/api/companies", "/api/settings/users", "/account", "/hrm", "/production"]) {
+    assert.equal((await get(path, { headers: editor })).status, 403);
+  }
   const home = await get("/", { headers: { cookie: admin }, redirect: "manual" });
   assert.equal(home.headers.get("location"), "/dashboard");
   assert.equal((await get("/api/settings/phone-sync", { headers: { cookie: admin } })).status, 403);
@@ -88,6 +96,7 @@ test("pairing gates employee endpoints and never forwards the pairing cookie", a
   const backend = await listen(createServer((req, res) => {
     forwarded++;
     res.setHeader("X-Test-Pair", req.headers["x-joyous-pair"]);
+    res.setHeader("X-Test-Workspace", req.headers["x-joyous-workspace"]);
     if (req.url === "/employee") {
       res.writeHead(302, { location: "http://localhost:" + backend + "/login?callbackUrl=/employee",
         "set-cookie": "demo=test; HttpOnly" }).end();
@@ -116,6 +125,15 @@ test("pairing gates employee endpoints and never forwards the pairing cookie", a
   for (const path of ["/api/settings/phone-sync", "/employees", "/api/notifications-admin"])
     assert.equal((await get(path, options)).status, 403);
   assert.equal(forwarded, 0);
+  const headers = { cookie: cookie + "; authjs.session-token.0=fixture", "x-joyous-workspace": "0" };
+  for (const [path,method] of [["/crm","GET"],["/api/crm/leads","GET"],["/api/companies","POST"]]) {
+    const response = await get(path, {method, headers});
+    assert.equal(response.headers.get("x-test-pair"), "employee");
+    assert.equal(response.headers.get("x-test-workspace"), "crm");
+    assert.doesNotMatch(await response.text(), /joyous-pair/);
+  }
+  assert.equal((await get("/api/companies", { headers })).status, 403);
+  assert.equal((await get("/api/companies", { method:"POST", ...options })).status, 403);
   assert.equal(await (await get("/api/notifications", options)).text(), "session=demo");
   const reply = await get("/employee", { ...options, redirect: "manual" });
   assert.equal(reply.headers.get("x-test-pair"), "employee");

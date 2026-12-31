@@ -5,6 +5,7 @@ import { getHrmMasters } from "@/modules/hrm/services/employee.service";
 import { getHrmActor } from "@/modules/hrm/rbac";
 import { prisma } from "@/lib/prisma";
 import { getOrCreateCompanyProfile } from "@/modules/shared/services/settings.service";
+import { canSwitch, hasCrmEdit } from "@/lib/company-access";
 import { EmployeeApp } from "./employee-app";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +28,10 @@ export default async function EmployeePage({ searchParams }: { searchParams: Pro
         where: { id: actor.employeeId, userId: actor.user.id, deletedAt: null, status: { not: "EXITED" } },
         select: { id: true, fullName: true, faceStatus: true },
       }) : null;
+  const showCrm = !isAdminRole(actor.user) && canSwitch(actor.user) &&
+    await hasCrmEdit(prisma, actor.user.roleCode);
+  if (showCrm && !employee) redirect("/crm");
   const { companyName, logoUrl } = await getOrCreateCompanyProfile();
-  return <EmployeeApp workspace={actor.user.company??"main"} employee={employee} company={companyName} logo={logoUrl} showDashboard={!!admin && pairing === "admin"}
+  return <EmployeeApp showCrm={showCrm} workspace={actor.user.company??"main"} employee={employee} company={companyName} logo={logoUrl} showDashboard={!!admin && pairing === "admin"}
     admin={admin ? { name: actor.user.name, masters: await getHrmMasters(actor) } : null} />;
 }

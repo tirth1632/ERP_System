@@ -5,7 +5,8 @@ import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma, primary } from "@/lib/prisma";
-import {companyKey} from "@/lib/company-context";
+import {hasCrmEdit, hasGrant, hasExited} from "@/lib/company-access";
+import {companyKey, requestCompanyKey} from "@/lib/company-context";
 import { logAudit } from "@/lib/audit";
 import { verifyViewAsToken, VIEW_AS_COOKIE_NAME } from "@/lib/view-as";
 import {
@@ -235,23 +236,23 @@ export const getCurrentUser = cache(async function getCurrentUser(mode?: "passiv
   }
 
   try {
-    const company=companyKey(),home=session.user.home??"main";
+    const company=await requestCompanyKey(),home=session.user.home??"main";
     if(company!==(session.user.company??"main"))return null;
     let sourceAdmin=false;
     if(company!==home){
       if(home!=="main")return null;
       const userId=session.user.id;
       const [grant,source]=await Promise.all([
-        primary.companyGrant.findUnique({where:{company_userId:{company,userId}}}),
-        primary.user.findUnique({where:{id:userId},include:{employee:{select:{status:true,exitDate:true}}}})
+        hasGrant(company, userId),
+        primary.user.findUnique({where:{id:userId},select:{
+          isActive:true,mustChangePassword:true,sessionVersion:true,lockedUntil:true,roleCode:true,
+          employee:{select:{status:true,exitDate:true}}
+        }})
       ]);
       if(!grant||!source?.isActive||source.mustChangePassword||source.sessionVersion!==session.user.homeVersion||
-         (source.lockedUntil&&source.lockedUntil>new Date())||source.employee?.status==="EXITED")return null;
+         (source.lockedUntil&&source.lockedUntil>new Date())||hasExited(source.employee))return null;
       sourceAdmin=source.roleCode==="ADMIN";
-      if(!sourceAdmin){
-        const crm=await primary.modulePermission.findFirst({where:{roleCode:source.roleCode,moduleKey:"crm",role:{isActive:true}}});
-        if(!crm||!["EDIT","FULL"].includes(crm.accessLevel))return null;
-      }
+      if(!sourceAdmin && !await hasCrmEdit(primary, source.roleCode))return null;
     }
     const [dbUser, profileSettings] = await Promise.all([
       prisma.user.findUnique({
@@ -288,7 +289,7 @@ export const getCurrentUser = cache(async function getCurrentUser(mode?: "passiv
     ]);
 
     if (!dbUser || !dbUser.isActive) return null;
-    if(company!==home&&!sourceAdmin&&dbUser.roleCode==="ADMIN")return null;
+    if(company!==home && dbUser.mustChangePassword)return null;
 
     // Immediate session invalidation on role change, password reset, deactivation, or logout-all
     if (
@@ -314,23 +315,19 @@ export const getCurrentUser = cache(async function getCurrentUser(mode?: "passiv
     }
 
     // Auto-deactivate exited employees once last working day is reached
-    if (dbUser.employee?.status === "EXITED") {
-      const todayEnd = new Date();
-      todayEnd.setUTCHours(23, 59, 59, 999);
-      if (!dbUser.employee.exitDate || dbUser.employee.exitDate <= todayEnd) {
-        await prisma.user.update({
-          where: { id: dbUser.id },
-          data: { isActive: false, sessionVersion: { increment: 1 } },
-        });
-        await logAudit({
-          actorId: dbUser.id,
-          action: "USER_AUTO_DEACTIVATE",
-          entityType: "User",
-          entityId: dbUser.id,
-          after: { reason: "Employee marked EXITED on last working day" },
-        });
-        return null;
-      }
+    if (hasExited(dbUser.employee)) {
+      await prisma.user.update({
+        where: { id: dbUser.id },
+        data: { isActive: false, sessionVersion: { increment: 1 } },
+      });
+      await logAudit({
+        actorId: dbUser.id,
+        action: "USER_AUTO_DEACTIVATE",
+        entityType: "User",
+        entityId: dbUser.id,
+        after: { reason: "Employee marked EXITED on last working day" },
+      });
+      return null;
     }
 
     // Refresh activity timestamp passively (throttled to >60s writes)
@@ -373,7 +370,12 @@ export const getCurrentUser = cache(async function getCurrentUser(mode?: "passiv
       : effectiveRoleCode;
     if (!roleNames.has(finalRoleCode)) return null;
     const matrix = byRole.get(finalRoleCode) ?? getDefaultMatrixForRole(finalRoleCode);
-    if(company!==home&&!sourceAdmin&&!["EDIT","FULL"].includes(matrix.crm.accessLevel))return null;
+    const phoneCrm = requestHeaders.get("x-joyous-workspace") === "crm";
+    if (company !== home && !sourceAdmin && effectiveRoleCode === "ADMIN") return null;
+    if (effectiveRoleCode !== "ADMIN" && (company !== home || phoneCrm)) {
+      if (home !== "main" || dbUser.mustChangePassword || !["EDIT","FULL"].includes(matrix.crm.accessLevel) ||
+          !await hasCrmEdit(prisma, effectiveRoleCode)) return null;
+    }
 
     return {
       company,home,

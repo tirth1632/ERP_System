@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { getCurrentUser } from "@/lib/rbac";
 import { getOrCreateCompanyProfile } from "@/modules/shared/services/settings.service";
-import {choices} from "@/lib/companies";
+import {choices} from "@/lib/company-access";
 import { AppShell } from "@/components/layout/app-shell";
 import { PostLoginLocationTracker } from "@/components/hrm/attendance/post-login-location-tracker";
 
@@ -39,9 +39,10 @@ export default async function DashboardLayout({
     // Fallback if DB is not yet migrated during build/boot
   }
 
+  const pairing = (await headers()).get("x-joyous-pair");
   return (
     <AppShell spaces={await choices(user)} user={user} companyName={companyName} logoUrl={logoUrl}
-      phoneAdmin={(await headers()).get("x-joyous-pair") === "admin"}>
+      phoneAdmin={pairing === "admin"} phoneEditor={!!pairing && user.roleCode !== "ADMIN" && !user.isViewAsPreview}>
       <PostLoginLocationTracker userId={user.id} />
       {children}
     </AppShell>

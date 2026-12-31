@@ -15,13 +15,14 @@ async function post(data:object){
   const result=await res.json();
   if(!res.ok)throw new Error(result.error||"Company update failed.");
 }
-export function CompanyPicker({spaces,current}:{spaces:Space[];current:string}){
+export function CompanyPicker({spaces,current,editor}:{spaces:Space[];current:string;editor:boolean}){
   const [busy,setBusy]=useState(false);
 
+  const router=useRouter();
   if(spaces.length<2)return null;
   return <div className="px-4 pt-3">
     <label className="text-xs text-slate-300">Switch company
-      <Select aria-label="Switch company" className="mt-1 text-slate-900" value={current} disabled={busy} onChange={async e=>{
+      <Select aria-label="Switch company" className="mt-1 min-h-11 text-slate-900" value={current} disabled={busy} onChange={async e=>{
         const code=e.target.value;
         if(busy || code===current)return;
         setBusy(true);
@@ -29,8 +30,8 @@ export function CompanyPicker({spaces,current}:{spaces:Space[];current:string}){
           if(!await confirmSwitch(current)){setBusy(false);return}
           await post({action:"switch",code});
           try{localStorage.setItem("joyous-workspace",JSON.stringify({code,at:Date.now()}))}catch{}
-          location.replace(companyDestination(location));
-        }catch(err){toast.error((err as Error).message);setBusy(false)}
+          location.replace(editor && location.pathname !== "/crm" ? "/crm" : companyDestination(location));
+        }catch(err){toast.error((err as Error).message);setBusy(false);router.refresh()}
       }}>{spaces.map(s=><option key={s.code} value={s.code}>{s.name} ({s.code})</option>)}</Select>
     </label>
   </div>

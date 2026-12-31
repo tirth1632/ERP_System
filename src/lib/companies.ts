@@ -5,19 +5,8 @@ import {randomUUID} from "node:crypto";
 import {primary,companyDb} from "./prisma";
 import {ensureRbacMatrixSeeded} from "./rbac-seed";
 import {MODULE_DEFINITIONS} from "./rbac-matrix";
-import type {SessionUser} from "./rbac";
-
-export const canSwitch=(u:SessionUser)=>!u.isViewAsPreview&&!u.mustChangePassword&&u.home==="main"&&
-  (u.roleCode==="ADMIN"||["EDIT","FULL"].includes(u.matrix.crm?.accessLevel)||u.company!=="main");
-
-export async function choices(u:SessionUser){
-  if(!canSwitch(u))return [];
-  const [base,spaces]=await Promise.all([
-    primary.companyProfile.findUnique({where:{id:"default"},select:{companyName:true}}),
-    primary.companySpace.findMany({where:{ready:true,grants:{some:{userId:u.id}}},select:{code:true,name:true},orderBy:{name:"asc"}})
-  ]);
-  return [{code:"main",name:base?.companyName??"Main company"},...spaces];
-}
+import {hasCrmEdit} from "./company-access";
+export {canSwitch, choices} from "./company-access";
 
 export async function provision(code:string,name:string,actor:string){
   if(!/^[a-z][a-z0-9_]{1,29}$/.test(code)||code==="main")throw new Error("Invalid code");
@@ -55,7 +44,7 @@ export async function provision(code:string,name:string,actor:string){
 export async function grant(company:string,userId:string){
   const source=await primary.user.findUniqueOrThrow({where:{id:userId,isActive:true}});
   const admin=source.roleCode==="ADMIN";
-  if(!admin&&!await primary.modulePermission.findFirst({where:{roleCode:source.roleCode,moduleKey:"crm",role:{isActive:true},accessLevel:{in:["EDIT","FULL"]}}}))
+  if(!admin&&!await hasCrmEdit(primary,source.roleCode))
     throw new Error("CRM edit required");
   const db=companyDb(company);
   // Linked identities authenticate in their home company only.

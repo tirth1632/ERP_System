@@ -3,7 +3,8 @@ import {Prisma} from "@prisma/client";
 import {getCurrentUser} from "@/lib/rbac";
 import {primary,companyDb} from "@/lib/prisma";
 import {switchIdentity} from "@/lib/auth";
-import {canSwitch,choices,grant,provision} from "@/lib/companies";
+import {grant,provision} from "@/lib/companies";
+import {canSwitch,hasGrant,switchTarget} from "@/lib/company-access";
 import {logAudit} from "@/lib/audit";
 
 const code=z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9_]{1,29}$/,"Use 2–30 letters, digits or underscores, starting with a letter.");
@@ -40,21 +41,19 @@ export async function POST(req:Request){
   const data=parsed.data;
   const {code,action}=data;
   if(action==="switch"){
-    if(code===user.company||!(await choices(user)).some(c=>c.code===code))return fail("Company unavailable");
-    const target=await companyDb(code).user.findUnique({where:{id:user.id}});
-    if(!target?.isActive||target.mustChangePassword||target.lockedUntil&&target.lockedUntil>new Date())return fail("Account unavailable");
-    if(code!=="main"&&target.roleCode!=="ADMIN"&&!await companyDb(code).modulePermission.findFirst({
-      where:{roleCode:target.roleCode,moduleKey:"crm",accessLevel:{in:["EDIT","FULL"]},role:{isActive:true}}}))return fail("CRM edit required");
+    const target=await switchTarget(user,code);
+    if(!target)return fail("Company unavailable");
     await companyDb(code).user.update({where:{id:user.id},data:{lastActivityAt:new Date()}});
-    await logAudit({actorId:user.id,action:"UPDATE",entityType:"CompanySwitch",entityId:code,request:req});
     const result=await switchIdentity(code,target);
-    return result?.user.company===code?Response.json({ok:true}):fail("Please sign in again.");
+    if(result?.user.company!==code)return fail("Please sign in again.");
+    await logAudit({actorId:user.id,action:"UPDATE",entityType:"CompanySwitch",entityId:code,request:req});
+    return Response.json({ok:true});
   }
   if(user.roleCode!=="ADMIN"||user.company!=="main"||code==="main")return fail("Manage companies from the main admin account");
   try{
     if(data.action==="create")await provision(code,data.name,user.id);
     else {
-      if(data.userId===user.id||!await primary.companyGrant.findUnique({where:{company_userId:{company:code,userId:user.id}}}))return fail("Access denied");
+      if(data.userId===user.id||!await hasGrant(code,user.id))return fail("Access denied");
       const company_userId={company:code,userId:data.userId};
       if(data.action==="grant"){
         if(await primary.companyGrant.findUnique({where:{company_userId}}))return fail("Already linked",409);

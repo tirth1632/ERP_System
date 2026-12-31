@@ -4,9 +4,21 @@ import { PrismaClient } from "@prisma/client";
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
+  companyClients?: Map<string, PrismaClient>;
 };
 
 function createFreshPrismaClient(): PrismaClient {
+  // The CRM dashboard fans out into many parallel queries. Leave connections
+  // for linked companies on small servers, respecting explicit deployment limits.
+  const options: { datasourceUrl?: string } = {};
+  const connection = process.env.DATABASE_URL;
+  if (connection && /^postgres(ql)?:\/\//.test(connection)) {
+    const url = new URL(connection);
+    if (!url.searchParams.has("connection_limit")) {
+      url.searchParams.set("connection_limit", "8");
+      options.datasourceUrl = url.toString();
+    }
+  }
   if (process.env.NODE_ENV !== "production" && typeof process !== "undefined") {
     try {
       const getBuiltinModule = (
@@ -31,6 +43,7 @@ function createFreshPrismaClient(): PrismaClient {
         }
         const freshModule = req("@prisma/client") as { PrismaClient: typeof PrismaClient };
         return new freshModule.PrismaClient({
+          ...options,
           log: ["error", "warn"],
         });
       }
@@ -40,6 +53,7 @@ function createFreshPrismaClient(): PrismaClient {
   }
 
   return new PrismaClient({
+    ...options,
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
   });
 }
@@ -59,11 +73,11 @@ export const primary = hasLatestModels
   ? cached!
   : createFreshPrismaClient();
 
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = primary;
-}
+globalForPrisma.prisma = primary;
 
-const clients = new Map<string,PrismaClient>();
+// Next can evaluate this module independently for pages, API routes and hot reloads.
+// Share each schema's connection pool, never the selected company or user.
+const clients = globalForPrisma.companyClients ??= new Map<string, PrismaClient>();
 export function companyDb(code:string){
   if(code==="main")return primary;
   if(!/^[a-z][a-z0-9_]{1,29}$/.test(code)) throw new Error("Invalid company code");
@@ -71,7 +85,8 @@ export function companyDb(code:string){
   if(!client){
     const url=new URL(process.env.DATABASE_URL!);
     url.searchParams.set("schema","company_"+code);
-    url.searchParams.set("connection_limit","4");
+    const limit = Number(url.searchParams.get("connection_limit"));
+    url.searchParams.set("connection_limit", String(limit > 0 ? Math.min(limit, 4) : 4));
     client=new PrismaClient({datasourceUrl:url.toString()});
     clients.set(code,client);
   }

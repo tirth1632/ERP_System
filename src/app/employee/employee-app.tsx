@@ -28,9 +28,10 @@ type Notice = { id: string; title: string; message: string; isRead: boolean; cre
 type Device = { tracking: boolean; alerts: boolean; status: string };
 type Employee = { id: string; fullName: string; faceStatus: FaceEnrollmentStatus };
 
-export function EmployeeApp({ workspace, employee, company, logo, admin, showDashboard }: {
+export function EmployeeApp({ workspace, employee, company, logo, admin, showCrm, showDashboard }: {
   workspace: string;
   showDashboard?: boolean;
+  showCrm?: boolean;
   admin: { name: string; masters: HrmMastersData } | null;
   employee: Employee | null; company: string; logo: string | null;
 }) {
@@ -103,7 +104,9 @@ export function EmployeeApp({ workspace, employee, company, logo, admin, showDas
     </header>
     {!employee && !admin ? <p className="p-6">Sign in with an active employee account with HRM access. For other roles, use the web portal.</p> :
       <main className="space-y-4 p-3 [overflow-wrap:anywhere] [&_input]:max-w-full [&_select]:max-w-full [&_section]:min-w-0 [&_table]:[overflow-wrap:normal] [&_td]:min-w-24 [&_td]:break-normal [&_th]:whitespace-nowrap">
-        <div className="phone-heading"><h2>{navigation[tab][0]}</h2>{showDashboard
+        <div className="phone-heading"><h2>{navigation[tab][0]}</h2>{showCrm
+          ? <a href="/crm" className="rounded-xl bg-indigo-100 px-3 py-3 text-xs font-semibold text-indigo-800">Open CRM</a>
+          : showDashboard
           ? <a href="/dashboard" className="rounded-xl bg-indigo-100 px-3 py-3 text-xs font-semibold text-indigo-800">Dashboard</a>
           : <time>{new Date().toLocaleDateString("en-IN", { day:"numeric", month:"short", weekday:"short", timeZone:"Asia/Kolkata" })}</time>}</div>
         {error && <button className="text-sm text-red-700" onClick={refresh}>Status unavailable · Tap to retry</button>}

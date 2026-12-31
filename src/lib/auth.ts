@@ -3,6 +3,7 @@ import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { companyDb, primary } from "@/lib/prisma";
+import { hasExited } from "@/lib/company-access";
 import { authConfig } from "@/lib/auth.config";
 import { logAudit } from "@/lib/audit";
 import { normalizeLoginMobile, normalizeRoleCode } from "@/lib/rbac-matrix";
@@ -110,26 +111,22 @@ export const { handlers, auth, signIn, signOut, unstable_update } = NextAuth({
         }
 
         // Auto-deactivate exited employees whose last working day is <= today
-        if (user.employee?.status === "EXITED") {
-          const todayEnd = new Date();
-          todayEnd.setUTCHours(23, 59, 59, 999);
-          if (!user.employee.exitDate || user.employee.exitDate <= todayEnd) {
-            if (user.isActive) {
-              await prisma.user.update({
-                where: { id: user.id },
-                data: { isActive: false, sessionVersion: { increment: 1 } },
-              });
-            }
-            await logAudit({db:prisma,
-              actorId: user.id,
-              action: "LOGIN_FAILED",
-              entityType: "User",
-              entityId: user.id,
-              after: { reason: "EMPLOYEE_EXITED" },
-              request: req,
+        if (hasExited(user.employee)) {
+          if (user.isActive) {
+            await prisma.user.update({
+              where: { id: user.id },
+              data: { isActive: false, sessionVersion: { increment: 1 } },
             });
-            throw new LoginFailedError("ACCOUNT_INACTIVE");
           }
+          await logAudit({db:prisma,
+            actorId: user.id,
+            action: "LOGIN_FAILED",
+            entityType: "User",
+            entityId: user.id,
+            after: { reason: "EMPLOYEE_EXITED" },
+            request: req,
+          });
+          throw new LoginFailedError("ACCOUNT_INACTIVE");
         }
 
         if (!user.isActive) {
